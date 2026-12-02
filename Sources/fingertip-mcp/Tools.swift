@@ -97,14 +97,14 @@ final class Session {
         [
             Tool(
                 name: "list_targets",
-                description: "Lists the iOS simulators (UDID, runtime, whether booted) and the running macOS apps. The starting point for choosing what to test with `connect`.",
+                description: "Lists the iOS simulators (UDID, runtime, whether booted), the physical iPhones connected to this Mac and the running macOS apps. The starting point for choosing what to test with `connect`.",
                 handler: { _ in await self.listTargets() }
             ),
             Tool(
                 name: "connect",
-                description: "Chooses the device the other tools act on and returns its screen. Pass `udid` for a simulator (booted if needed) or `bundle_id` for a macOS app (launched if not running; `app_path` disambiguates when there are two copies, e.g. the Xcode build and the one in /Applications). With exactly one booted simulator, the other tools connect on their own.",
+                description: "Chooses the device the other tools act on and returns its screen. Pass `udid` for a simulator (booted if needed) or a physical iPhone, or `bundle_id` for a macOS app (launched if not running; `app_path` disambiguates when there are two copies, e.g. the Xcode build and the one in /Applications). With exactly one booted simulator, the other tools connect on their own. On an iPhone, the first `connect` builds WebDriverAgent and answers `wda_building` for a few minutes: call it again until it connects.",
                 properties: [
-                    "udid": ["type": "string", "description": "Simulator UDID."],
+                    "udid": ["type": "string", "description": "UDID of a simulator or a physical iPhone, from `list_targets`."],
                     "bundle_id": ["type": "string", "description": "Bundle id of the macOS app."],
                     "app_path": ["type": "string", "description": "Path to the .app, when more than one copy has the same bundle id."],
                     "test": ["type": "string", "description": "Only when testing: the test's name. Opens a folder that keeps every call, the screen after each one, a video of the whole test and the Jev runs, until `end_test`. Without `test`, using the app leaves nothing on disk."]
@@ -186,7 +186,7 @@ final class Session {
             ),
             Tool(
                 name: "type_text",
-                description: "Types into the focused field (tap it first). The simulator only has a US keyboard: no accents, ñ or symbols outside ASCII. On macOS any text works.",
+                description: "Types into the focused field (tap it first). The simulator only has a US keyboard: no accents, ñ or symbols outside ASCII. On macOS and a physical iPhone any text works.",
                 properties: ["text": ["type": "string"]],
                 required: ["text"],
                 handler: { await self.typeText($0) }
@@ -222,19 +222,19 @@ final class Session {
             ),
             Tool(
                 name: "press_button",
-                description: "A simulator hardware button. Not available on macOS.",
+                description: "A hardware button of the simulator or the iPhone (on a physical iPhone, only `home` and `lock`). Not available on macOS.",
                 properties: ["button": ["type": "string", "enum": ["home", "lock", "side-button", "siri", "apple-pay"]]],
                 required: ["button"],
                 handler: { await self.pressButton($0) }
             ),
             Tool(
                 name: "screenshot",
-                description: "Captures the simulator screen or the app's window. Returns the reduced image and the path to the full PNG. Use it to check visuals (layout, colors, images); to know what is there and what to tap, `read_screen` is cheaper.",
+                description: "Captures the simulator or iPhone screen, or the app's window. Returns the reduced image and the path to the full PNG. Use it to check visuals (layout, colors, images); to know what is there and what to tap, `read_screen` is cheaper.",
                 handler: { _ in await self.screenshot() }
             ),
             Tool(
                 name: "start_recording",
-                description: "Starts recording a video (.mov, no audio) of the simulator or the app's window. One recording at a time; later actions (tap, scroll…) end up in the video. End it with `stop_recording`.",
+                description: "Starts recording a video (.mov, no audio) of the simulator or the app's window (not yet on a physical iPhone). One recording at a time; later actions (tap, scroll…) end up in the video. End it with `stop_recording`.",
                 handler: { _ in await self.startRecording() }
             ),
             Tool(
@@ -443,6 +443,16 @@ final class Session {
             lines.append("  (couldn't list them: \(Self.describe(error)))")
         }
         lines.append("")
+        lines.append("Physical iPhones:")
+        var phones: [PhysicalDevice]?
+        do {
+            phones = try await PhysicalDevice.all()
+            if phones!.isEmpty { lines.append("  (none paired with this Mac)") }
+            lines += phones!.map { "  \($0.name) — \($0.model), iOS \($0.osVersion) — \($0.udid)\($0.isConnected ? " — connected" : " — not connected")" }
+        } catch {
+            lines.append("  (couldn't list them: \(Self.describe(error)))")
+        }
+        lines.append("")
         lines.append("Running macOS apps:")
         let apps = MacApp.running()
         let settings = FingertipSettings.load()
@@ -453,6 +463,7 @@ final class Session {
             let alive = switch target {
             case .simulator(let udid): booted?.contains(udid) ?? true
             case .mac(let app): apps.contains(app)
+            case .device(let udid): phones?.contains { $0.udid == udid && $0.isConnected } ?? true
             }
             lines += ["", alive
                 ? "Connected to: \(Self.describe(target))"
@@ -465,11 +476,13 @@ final class Session {
         let udid = arguments["udid"] as? String
         let bundleID = arguments["bundle_id"] as? String
         guard (udid == nil) != (bundleID == nil) else {
-            return .invalid("Pass either `udid` (simulator) or `bundle_id` (macOS app), not both.")
+            return .invalid("Pass either `udid` (simulator or iPhone) or `bundle_id` (macOS app), not both.")
         }
 
         let target: Target
-        if let udid {
+        if let udid, PhysicalDevice.isDeviceUDID(udid) {
+            target = .device(udid: udid)
+        } else if let udid {
             do {
                 try await simctl.boot(udid: udid)
             } catch {
@@ -1095,6 +1108,7 @@ final class Session {
     private static func describe(_ target: Target) -> String {
         switch target {
         case .simulator(let udid): "simulator \(udid)"
+        case .device(let udid): "iPhone \(udid)"
         case .mac(let app): "\(app.name) (\(app.bundleID), \(app.bundleURL.path))"
         }
     }

@@ -10,16 +10,18 @@
 
 import Foundation
 
-/// Lo que se elige en la barra lateral: un simulador o una app de macOS.
+/// What the agent drives: a simulator, a macOS app or a physical iPhone.
 public nonisolated enum Target: Hashable, Sendable {
     case simulator(udid: String)
     case mac(MacApp)
+    case device(udid: String)
 
     /// A Mac app with several windows is not read until one is chosen (`ambiguous_window`).
     public func makeDriver() -> any ScreenDriver {
         switch self {
         case .simulator(let udid): SimulatorDriver(udid: udid)
         case .mac(let app): MacDriver(app: app)
+        case .device(let udid): DeviceDriver(udid: udid)
         }
     }
 }

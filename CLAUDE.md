@@ -4,18 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-fingertip lets an agent see and drive an iOS simulator or a macOS app: read the screen through Accessibility, tap, type, scroll. Two parts:
+fingertip lets an agent see and drive an iOS simulator, a macOS app or a physical iPhone: read the screen through Accessibility, tap, type, scroll. Two parts:
 
 - **The repo root is a Swift package**, no UI: library `FingertipCore` (drivers, Jev, the agent loop) in `Sources/FingertipCore/`, and executable `fingertip-mcp` (MCP server for Claude Code) in `Sources/fingertip-mcp/`.
 - **`App/Fingertip/`** — the Fingertip menu-bar app, depending on `FingertipCore` through a local package reference: edge indicator, status toast and pointer overlay while the MCP acts, settings, and registering the MCP in Claude Code. Jev runs go to `~/Library/Application Support/flowforge-jev/runs/`, named after the removed Jev app; keep the path so earlier runs stay together.
 
-`JevAgent` and `ScreenInspector` only see `protocol ScreenDriver`; `SimulatorDriver` (over `sim-use` + `simctl`) and `MacDriver` (over the Accessibility API + ScreenCaptureKit) are the two implementations.
+`JevAgent` and `ScreenInspector` only see `protocol ScreenDriver`; `SimulatorDriver` (over `sim-use` + `simctl`), `MacDriver` (over the Accessibility API + ScreenCaptureKit) and `DeviceDriver` (a physical iPhone, over WebDriverAgent's HTTP API) are the three implementations.
 
 Reference, read when touching that area:
 
 - `docs/jev.md` — Jev's primitives, the per-step questions and thresholds, the API.
 - `docs/simulator.md` — `simctl` and `sim-use`, with measured behaviour.
 - `docs/macos.md` — `MacDriver` and what the Accessibility API does and doesn't do.
+- `docs/device.md` — `DeviceDriver`, WebDriverAgent's build and lifecycle, measured behaviour on a phone.
 - `docs/mcp.md` — the MCP tools, their design and registration.
 
 ## Rules
@@ -30,7 +31,7 @@ Reference, read when touching that area:
 - Do not work around `sim-use type`'s US-keyboard limit with `paste`: on this machine `paste` returns ok and writes nothing.
 - Never signal a Mac app under the debugger (`MacDriver` refuses with `underDebugger`); Xcode leaves it paused and every AX read hangs.
 - The MCP blocks sensitive Mac apps (terminals, editors with terminals, System Settings, password managers…). Only the user lifts it, with `FINGERTIP_UNRESTRICTED=1` at registration — never add a tool argument for it.
-- iOS Simulator and macOS apps on this Mac only — no Android, no physical devices.
+- iOS Simulator, macOS apps and physical iPhones connected to this Mac only (the iPhone through WebDriverAgent, see `docs/device.md`) — no Android, no phones on another Mac or in a cloud.
 
 ## Language
 

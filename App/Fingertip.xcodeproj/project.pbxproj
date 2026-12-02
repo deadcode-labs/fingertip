@@ -141,7 +141,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\ncd \"${SRCROOT}/..\"\nswift build -c release --product fingertip-mcp\nmkdir -p \"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources\"\nDEST=\"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources/fingertip-mcp\"\ncp -f \".build/release/fingertip-mcp\" \"${DEST}\"\n\nif [ \"${CONFIGURATION}\" = \"Release\" ]; then\n  TIMESTAMP_FLAG=\"--timestamp\"\nelse\n  TIMESTAMP_FLAG=\"--timestamp=none\"\nfi\n\ncodesign --force --options runtime \"${TIMESTAMP_FLAG}\" --sign \"${EXPANDED_CODE_SIGN_IDENTITY}\" \"${DEST}\"\n";
+			shellScript = "set -e\ncd \"${SRCROOT}/..\"\nswift build -c release --product fingertip-mcp\nmkdir -p \"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources\"\nDEST=\"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources/fingertip-mcp\"\ncp -f \".build/release/fingertip-mcp\" \"${DEST}\"\n# WebDriverAgent's source, which fingertip-mcp builds for a physical iPhone (Vendor/README.md).\nrsync -a --delete \"Vendor/WebDriverAgent/\" \"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources/WebDriverAgent/\"\ncp -f \"Vendor/WebDriverAgent.commit\" \"${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Resources/WebDriverAgent.commit\"\n\nif [ \"${CONFIGURATION}\" = \"Release\" ]; then\n  TIMESTAMP_FLAG=\"--timestamp\"\nelse\n  TIMESTAMP_FLAG=\"--timestamp=none\"\nfi\n\ncodesign --force --options runtime \"${TIMESTAMP_FLAG}\" --sign \"${EXPANDED_CODE_SIGN_IDENTITY}\" \"${DEST}\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
