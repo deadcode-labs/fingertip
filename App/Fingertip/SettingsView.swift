@@ -556,6 +556,7 @@ private struct IPhonesPane: View {
             phones = try await PhysicalDevice.all()
             listError = nil
         } catch {
+            phones = nil
             listError = error.localizedDescription
         }
         (iproxy, team) = await (checkedIproxy, checkedTeam)

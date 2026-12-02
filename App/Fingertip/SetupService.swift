@@ -99,8 +99,16 @@ nonisolated enum SetupService {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: bundledMCPPath)
         process.arguments = ["passcode", code == nil ? "remove" : "set", udid]
+        // Written before the child starts, while this process still holds the pipe's read end:
+        // a child that exits without reading can't make the write raise SIGPIPE here.
         let input = Pipe()
         let errors = Pipe()
+        do {
+            try input.fileHandleForWriting.write(contentsOf: Data((code ?? "").utf8))
+            try input.fileHandleForWriting.close()
+        } catch {
+            return Check(passed: false, detail: error.localizedDescription)
+        }
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
@@ -109,8 +117,6 @@ nonisolated enum SetupService {
         } catch {
             return Check(passed: false, detail: error.localizedDescription)
         }
-        input.fileHandleForWriting.write(Data((code ?? "").utf8))
-        try? input.fileHandleForWriting.close()
         process.waitUntilExit()
         let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)

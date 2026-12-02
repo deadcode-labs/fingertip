@@ -8,6 +8,7 @@
 //
 
 import CoreGraphics
+import Darwin
 import Foundation
 
 public nonisolated struct DeviceDriver: ScreenDriver {
@@ -33,7 +34,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         let runner = await runner()
         await runner.setName(device.name)
         _ = try await runner.ensureRunning()
-        try await unlockIfLocked()
+        try await unlockIfLocked(force: true)
     }
 
     // MARK: - Reading
@@ -43,7 +44,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     private static let excluded = "visible,accessible,focused,placeholderValue,nativeFrame,traits,minValue,maxValue,customActions,nativeAccessibilityElement,frame"
 
     public func describeUI() async throws -> ScreenHierarchy {
-        try await unlockIfLocked()
+        try await unlockIfLocked(force: false)
         let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
         guard let root = tree as? [String: Any] else { throw DeviceError.wda("`/source` didn't return a tree") }
         let screen = Self.rect(root["rect"]) ?? .zero
@@ -151,7 +152,10 @@ public nonisolated struct DeviceDriver: ScreenDriver {
             switch button {
             // `/wda/pressButton` with `home` answers ok and does nothing (iPhone XR, iOS 18.7).
             case "home": _ = try await call("POST", "/wda/homescreen")
-            case "lock": _ = try await call("POST", "/wda/lock")
+            case "lock":
+                _ = try await call("POST", "/wda/lock")
+                // The re-read after this action must not unlock it again.
+                await runner().setLockedByAgent(true)
             default: throw DeviceError.unsupported("press_button \(button)")
             }
         case .setValue, .toggle, .select:
@@ -176,7 +180,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     }
 
     public func launch(bundleID: String) async throws {
-        try await unlockIfLocked()
+        try await unlockIfLocked(force: true)
         _ = try await call("POST", "/wda/apps/launch", body: ["bundleId": bundleID], session: true)
         await runner().setLastLaunched(bundleID)
     }
@@ -200,55 +204,77 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     // MARK: - Unlocking
 
     /// Unlocks the phone with the passcode the person saved, if it is locked and there is one;
-    /// without one it stays locked and readings show the lock screen. A code is typed once:
-    /// while the attempt marker is there (the code didn't unlock it, or the process died while
-    /// typing it) it fails with `passcode_rejected` until the person saves the passcode again.
-    private func unlockIfLocked() async throws {
-        guard try await isLocked(), let code = DevicePasscode.load(udid: udid) else { return }
-        let name = await runner().name
+    /// without one it stays locked and readings show the lock screen. Readings (`force` false)
+    /// leave alone a phone the agent locked with `press_button lock`; `connect` and launching an
+    /// app unlock it anyway. A code is typed once: see `UnlockMarker`.
+    private func unlockIfLocked(force: Bool) async throws {
+        let runner = await runner()
+        guard try await isLocked() else {
+            await runner.setLockedByAgent(false)
+            return
+        }
+        if !force, await runner.lockedByAgent { return }
+        guard let code = try DevicePasscode.load(udid: udid, name: await runner.name) else { return }
+        let name = await runner.name
         let marker = WDARunner.unlockAttemptFile(udid)
-        guard !FileManager.default.fileExists(atPath: marker.path) else { throw DeviceError.passcodeRejected(name) }
+        switch UnlockMarker.claim(marker) {
+        case .claimed: break
+        case .inProgress: throw DeviceError.unlocking(name)
+        case .rejected: throw DeviceError.passcodeRejected(name)
+        }
 
-        // `/wda/homescreen` wakes a dark screen and leaves the lock screen up; a swipe up from
-        // the bottom edge then brings the keypad (or Face ID unlocks it first).
-        _ = try? await call("POST", "/wda/homescreen")
-        try await Task.sleep(for: .seconds(1))
-        let size = try await call("GET", "/window/size") as? [String: Any]
-        let width = (size?["width"] as? NSNumber)?.doubleValue ?? 375
-        let height = (size?["height"] as? NSNumber)?.doubleValue ?? 812
+        // Until the first digit goes in, a failure leaves nothing typed: the marker goes too.
         var keys: [Character: String] = [:]
-        for _ in 1...2 {
-            try await swipeUp(x: width / 2, from: height - 11, to: height / 3)
-            for _ in 1...10 {
-                if !(try await isLocked()) { return }
-                if let first = code.first, let id = try await keyElement(first) {
-                    keys[first] = id
-                    break
+        do {
+            // `/wda/homescreen` wakes a dark screen and leaves the lock screen up; a swipe up
+            // from the bottom edge then brings the keypad (or Face ID unlocks it first).
+            _ = try? await call("POST", "/wda/homescreen")
+            try await Task.sleep(for: .seconds(1))
+            let size = try await call("GET", "/window/size") as? [String: Any]
+            let width = (size?["width"] as? NSNumber)?.doubleValue ?? 375
+            let height = (size?["height"] as? NSNumber)?.doubleValue ?? 812
+            for _ in 1...2 {
+                try await swipeUp(x: width / 2, from: height - 11, to: height / 3)
+                for _ in 1...10 {
+                    if !(try await isLocked()) {
+                        UnlockMarker.release(marker)
+                        await runner.setLockedByAgent(false)
+                        return
+                    }
+                    if let first = code.first, let id = try await keyElement(first) {
+                        keys[first] = id
+                        break
+                    }
+                    try await Task.sleep(for: .milliseconds(300))
                 }
-                try await Task.sleep(for: .milliseconds(300))
+                if !keys.isEmpty { break }
             }
-            if !keys.isEmpty { break }
-        }
-        guard !keys.isEmpty else { throw DeviceError.locked(name) }
-        for digit in Set(code) where keys[digit] == nil {
-            guard let id = try await keyElement(digit) else { throw DeviceError.locked(name) }
-            keys[digit] = id
+            guard !keys.isEmpty else { throw DeviceError.keypadNotShown(name) }
+            for digit in Set(code) where keys[digit] == nil {
+                guard let id = try await keyElement(digit) else { throw DeviceError.keypadNotShown(name) }
+                keys[digit] = id
+            }
+        } catch {
+            UnlockMarker.release(marker)
+            throw error
         }
 
-        // Keys are clicked as elements: taps at their centre lost digits on the XR.
-        try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: marker.path, contents: nil)
+        // Keys are clicked as elements: taps at their centre lost digits on the XR. From here on
+        // the marker stays unless the phone is seen unlocked.
         for digit in code {
             _ = try await call("POST", "/element/\(keys[digit]!)/click", session: true)
         }
-        for _ in 1...10 {
+        // A failed poll (WDA restarting) proves nothing either way: keep looking until the time is up.
+        for _ in 1...20 {
             try await Task.sleep(for: .milliseconds(500))
-            if !(try await isLocked()) {
-                try? FileManager.default.removeItem(at: marker)
+            if let locked = try? await isLocked(), !locked {
+                UnlockMarker.release(marker)
+                await runner.setLockedByAgent(false)
                 FileHandle.standardError.write(Data("wda: unlocked \(name) with the saved passcode\n".utf8))
                 return
             }
         }
+        UnlockMarker.markRejected(marker)
         throw DeviceError.passcodeRejected(name)
     }
 
@@ -312,6 +338,39 @@ public nonisolated struct DeviceDriver: ScreenDriver {
                 FileHandle.standardError.write(Data("wda: no answer (\(error.errorDescription ?? "")); starting it again\n".utf8))
             }
         }
+    }
+}
+
+/// `wda/devices/<UDID>/unlock-attempt`, so that a passcode is typed at most once per time the
+/// person saves it, across every fingertip process. Created atomically before the first step
+/// with the PID of the process unlocking; removed when the phone is seen unlocked or nothing was
+/// typed; `rejected` when a typed code didn't unlock it. A marker whose process is gone counts
+/// as rejected: it may have died with digits typed.
+private nonisolated enum UnlockMarker {
+    enum Claim { case claimed, inProgress, rejected }
+
+    static func claim(_ url: URL) -> Claim {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        if descriptor >= 0 {
+            let pid = Array("\(getpid())".utf8)
+            _ = write(descriptor, pid, pid.count)
+            close(descriptor)
+            return .claimed
+        }
+        let content = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let pid = Int32(content), pid != getpid(), WDARunner.isRunning(pid, named: "fingertip-mcp") {
+            return .inProgress
+        }
+        return .rejected
+    }
+
+    static func markRejected(_ url: URL) {
+        try? "rejected".write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    static func release(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
     }
 }
 

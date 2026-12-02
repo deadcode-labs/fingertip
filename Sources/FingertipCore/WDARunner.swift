@@ -43,6 +43,8 @@ actor WDARunner {
     private var forward: Process?
     /// The last app launched through the driver: whether it still runs is `vanishedApps`.
     private(set) var lastLaunched: String?
+    /// The agent locked the phone (`press_button lock`): readings leave it locked.
+    private(set) var lockedByAgent = false
 
     private init(udid: String) {
         self.udid = udid
@@ -51,6 +53,7 @@ actor WDARunner {
 
     func setName(_ name: String) { self.name = name }
     func setLastLaunched(_ bundleID: String?) { lastLaunched = bundleID }
+    func setLockedByAgent(_ locked: Bool) { lockedByAgent = locked }
 
     // MARK: - Paths
 
@@ -78,7 +81,7 @@ actor WDARunner {
         let xctestrun = try await ensureBuilt()
         // Checked here and not before the build, which doesn't need the phone unlocked.
         // XCTest can't start on a locked phone, and `xcodebuild` would wait for it forever.
-        if try await Devicectl.isLocked(udid: udid) { throw DeviceError.locked(name) }
+        if try await Devicectl.isLocked(udid: udid) { throw DeviceError.lockedBeforeStart(name) }
         try await launch(xctestrun)
         return baseURL!
     }
@@ -334,7 +337,7 @@ actor WDARunner {
         Darwin.kill(pid, SIGTERM)
     }
 
-    fileprivate static func isRunning(_ pid: Int32, named expected: String) -> Bool {
+    static func isRunning(_ pid: Int32, named expected: String) -> Bool {
         var buffer = [CChar](repeating: 0, count: 256)
         return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 && String(cString: buffer) == expected
     }

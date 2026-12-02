@@ -172,12 +172,18 @@ public nonisolated enum DevicePasscode {
         (code.count == 4 || code.count == 6) && code.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
-    static func load(udid: String) -> String? {
+    /// The saved passcode, or nil when there is none. A `fingertip-mcp` other than the one that
+    /// saved it gets a Keychain prompt here; denied, it fails instead of acting as if none was saved.
+    static func load(udid: String, name: String) throws -> String? {
         var query = baseQuery(udid)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw DeviceError.passcodeUnreadable(name, status)
+        }
         return String(data: data, encoding: .utf8)
     }
 
@@ -251,8 +257,16 @@ nonisolated enum DeviceError: FingertipError {
     case notPaired(String)
     case developerModeOff(String)
     case locked(String)
+    /// Locked before WDA started: XCTest can't start there, passcode or not.
+    case lockedBeforeStart(String)
+    /// Locked, a passcode saved, and the keypad didn't come up. Nothing was typed.
+    case keypadNotShown(String)
+    /// Another fingertip process is unlocking the phone now.
+    case unlocking(String)
     /// The saved passcode was typed and the phone stayed locked: it isn't typed again.
     case passcodeRejected(String)
+    /// The Keychain refused the passcode to this binary (a prompt denied, or no way to show one).
+    case passcodeUnreadable(String, OSStatus)
     case devicectlFailed(String)
     case noSigningTeam
     case severalSigningTeams([SigningTeam])
@@ -275,8 +289,10 @@ nonisolated enum DeviceError: FingertipError {
         case .notConnected: "device_not_connected"
         case .notPaired: "device_not_paired"
         case .developerModeOff: "developer_mode_off"
-        case .locked: "device_locked"
+        case .locked, .lockedBeforeStart, .keypadNotShown: "device_locked"
+        case .unlocking: "device_unlocking"
         case .passcodeRejected: "passcode_rejected"
+        case .passcodeUnreadable: "passcode_unreadable"
         case .devicectlFailed: "devicectl_failed"
         case .noSigningTeam: "no_signing_team"
         case .severalSigningTeams: "several_signing_teams"
@@ -312,10 +328,26 @@ nonisolated enum DeviceError: FingertipError {
             "Developer Mode is off on \(name): turn it on in Settings → Privacy & Security → Developer Mode (the phone restarts), then connect again."
         case .locked(let name):
             "\(name) is locked. The person unlocks it, or saves its passcode in Fingertip → Settings → iPhones so fingertip unlocks it while WebDriverAgent runs."
+        case .lockedBeforeStart(let name):
+            """
+            \(name) is locked, and WebDriverAgent can't start on a locked phone. The person unlocks it once; while \
+            WebDriverAgent runs, fingertip unlocks it with the passcode saved in Fingertip → Settings → iPhones.
+            """
+        case .keypadNotShown(let name):
+            "\(name) is locked and fingertip couldn't bring up its keypad; nothing was typed. Try again, or the person unlocks it."
+        case .unlocking(let name):
+            "Another fingertip session is unlocking \(name) right now. Try again in a few seconds."
         case .passcodeRejected(let name):
             """
-            The passcode saved for \(name) didn't unlock it, so fingertip won't type it again: too many wrong codes \
-            disable or erase the phone. The person unlocks it and saves the right passcode in Fingertip → Settings → iPhones.
+            The passcode saved for \(name) didn't unlock it (or the attempt was cut short), so fingertip won't type it \
+            again: too many wrong codes disable or erase the phone. The person unlocks it and saves the passcode again \
+            in Fingertip → Settings → iPhones.
+            """
+        case .passcodeUnreadable(let name, let status):
+            """
+            fingertip couldn't read the passcode saved for \(name) from the Keychain (\(status)). A fingertip-mcp other \
+            than the app's asks for it with a dialog: the person allows it, or registers the app's server \
+            (Settings → General → Install / Update).
             """
         case .devicectlFailed(let detail):
             "`xcrun devicectl` failed: \(detail)"
