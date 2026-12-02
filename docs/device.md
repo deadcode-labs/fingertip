@@ -62,6 +62,7 @@ iPhone XR, iOS 18.7.12, USB, Xcode 27.0, WDA `c096314`, 2026-12-02:
 ## What doesn't work
 
 - `POST /session/:id/wda/pressButton {"name":"home"}` answers ok and does nothing on the XR; `/wda/homescreen` does.
+- `press_button lock` (`/wda/lock`) is unreliable: it locked the XR once, and later answered "Timed out while waiting until the screen gets locked" with the phone still unlocked.
 - The back gesture from the left edge isn't recognised through `/actions` (from x = 0 or 5); tap the Back button. A horizontal swipe elsewhere works (home screen pages).
 - `press_button` `side-button`, `siri` and `apple-pay`, `set_value`, `toggle`, `select` and recording are `unsupported` on a phone.
 - On a locked phone, reads show the lock screen and opening an app fails with `device_locked`.
