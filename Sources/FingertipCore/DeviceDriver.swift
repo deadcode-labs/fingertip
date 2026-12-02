@@ -44,7 +44,13 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     private static let excluded = "visible,accessible,focused,placeholderValue,nativeFrame,traits,minValue,maxValue,customActions,nativeAccessibilityElement,frame"
 
     public func describeUI() async throws -> ScreenHierarchy {
-        try await unlockIfLocked(force: false)
+        // A reading that can't unlock still shows the lock screen; `connect` and launching an
+        // app are where those errors reach the agent.
+        do {
+            try await unlockIfLocked(force: false)
+        } catch let error as DeviceError where error.isUnlockRefusal {
+            FileHandle.standardError.write(Data("wda: reading the lock screen: \(error.errorDescription ?? "")\n".utf8))
+        }
         let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
         guard let root = tree as? [String: Any] else { throw DeviceError.wda("`/source` didn't return a tree") }
         let screen = Self.rect(root["rect"]) ?? .zero
@@ -214,11 +220,14 @@ public nonisolated struct DeviceDriver: ScreenDriver {
             return
         }
         if !force, await runner.lockedByAgent { return }
-        guard let code = try DevicePasscode.load(udid: udid, name: await runner.name) else { return }
         let name = await runner.name
         let marker = WDARunner.unlockAttemptFile(udid)
+        // The marker first: a blocked attempt mustn't read the Keychain (another binary gets a prompt).
+        if let blocked = UnlockMarker.blocked(marker) { throw blocked == .inProgress ? DeviceError.unlocking(name) : DeviceError.passcodeRejected(name) }
+        guard let code = try DevicePasscode.load(udid: udid, name: name) else { return }
+        let token: String
         switch UnlockMarker.claim(marker) {
-        case .claimed: break
+        case .claimed(let claimed): token = claimed
         case .inProgress: throw DeviceError.unlocking(name)
         case .rejected: throw DeviceError.passcodeRejected(name)
         }
@@ -237,7 +246,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
                 try await swipeUp(x: width / 2, from: height - 11, to: height / 3)
                 for _ in 1...10 {
                     if !(try await isLocked()) {
-                        UnlockMarker.release(marker)
+                        UnlockMarker.release(marker, token: token)
                         await runner.setLockedByAgent(false)
                         return
                     }
@@ -255,26 +264,32 @@ public nonisolated struct DeviceDriver: ScreenDriver {
                 keys[digit] = id
             }
         } catch {
-            UnlockMarker.release(marker)
+            UnlockMarker.release(marker, token: token)
             throw error
         }
 
         // Keys are clicked as elements: taps at their centre lost digits on the XR. From here on
         // the marker stays unless the phone is seen unlocked.
-        for digit in code {
-            _ = try await call("POST", "/element/\(keys[digit]!)/click", session: true)
-        }
-        // A failed poll (WDA restarting) proves nothing either way: keep looking until the time is up.
-        for _ in 1...20 {
-            try await Task.sleep(for: .milliseconds(500))
-            if let locked = try? await isLocked(), !locked {
-                UnlockMarker.release(marker)
-                await runner.setLockedByAgent(false)
-                FileHandle.standardError.write(Data("wda: unlocked \(name) with the saved passcode\n".utf8))
-                return
+        do {
+            for digit in code {
+                _ = try await call("POST", "/element/\(keys[digit]!)/click", session: true)
             }
+            // A failed poll (WDA restarting) proves nothing either way: keep looking until the time is up.
+            for _ in 1...20 {
+                try await Task.sleep(for: .milliseconds(500))
+                if let locked = try? await isLocked(), !locked {
+                    UnlockMarker.release(marker, token: token)
+                    await runner.setLockedByAgent(false)
+                    FileHandle.standardError.write(Data("wda: unlocked \(name) with the saved passcode\n".utf8))
+                    return
+                }
+            }
+        } catch {
+            // Digits may have gone in: as good as a wrong code.
+            UnlockMarker.markRejected(marker, token: token)
+            throw error
         }
-        UnlockMarker.markRejected(marker)
+        UnlockMarker.markRejected(marker, token: token)
         throw DeviceError.passcodeRejected(name)
     }
 
@@ -343,34 +358,46 @@ public nonisolated struct DeviceDriver: ScreenDriver {
 
 /// `wda/devices/<UDID>/unlock-attempt`, so that a passcode is typed at most once per time the
 /// person saves it, across every fingertip process. Created atomically before the first step
-/// with the PID of the process unlocking; removed when the phone is seen unlocked or nothing was
-/// typed; `rejected` when a typed code didn't unlock it. A marker whose process is gone counts
-/// as rejected: it may have died with digits typed.
+/// with a token (the claiming PID and a nonce); removed when the phone is seen unlocked or
+/// nothing was typed; `rejected` when a typed code didn't unlock it or typing was cut short. A
+/// marker whose process is gone counts as rejected: it may have died with digits typed. Only the
+/// attempt that wrote the token changes the file: saving the passcode again deletes it, and a
+/// late attempt must not undo that.
 private nonisolated enum UnlockMarker {
-    enum Claim { case claimed, inProgress, rejected }
+    enum Claim { case claimed(String), inProgress, rejected }
+    enum Blocked { case inProgress, rejected }
+
+    /// Why an attempt can't start now, or nil when it can.
+    static func blocked(_ url: URL) -> Blocked? {
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let pid = content.split(separator: " ").first.flatMap { Int32($0) }
+        if let pid, pid != getpid(), WDARunner.isRunning(pid, named: "fingertip-mcp") { return .inProgress }
+        return .rejected
+    }
 
     static func claim(_ url: URL) -> Claim {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        if descriptor >= 0 {
-            let pid = Array("\(getpid())".utf8)
-            _ = write(descriptor, pid, pid.count)
-            close(descriptor)
-            return .claimed
-        }
-        let content = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if let pid = Int32(content), pid != getpid(), WDARunner.isRunning(pid, named: "fingertip-mcp") {
-            return .inProgress
-        }
-        return .rejected
+        guard descriptor >= 0 else { return blocked(url) == .inProgress ? .inProgress : .rejected }
+        let token = "\(getpid()) \(UUID().uuidString)"
+        let bytes = Array(token.utf8)
+        _ = write(descriptor, bytes, bytes.count)
+        close(descriptor)
+        return .claimed(token)
     }
 
-    static func markRejected(_ url: URL) {
+    static func markRejected(_ url: URL, token: String) {
+        guard holds(url, token) else { return }
         try? "rejected".write(to: url, atomically: true, encoding: .utf8)
     }
 
-    static func release(_ url: URL) {
+    static func release(_ url: URL, token: String) {
+        guard holds(url, token) else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    private static func holds(_ url: URL, _ token: String) -> Bool {
+        (try? String(contentsOf: url, encoding: .utf8)) == token
     }
 }
 

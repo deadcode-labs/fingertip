@@ -197,7 +197,10 @@ public nonisolated enum DevicePasscode {
     /// Saves `code`, or removes the saved one when it is nil. Either way the phone gets a new
     /// attempt: saving again is how the person says the code is right now.
     static func save(_ code: String?, udid: String) throws {
-        SecItemDelete(baseQuery(udid) as CFDictionary)
+        let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
+        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+            throw DeviceError.wda("the Keychain didn't let the old passcode be removed (\(deleted))")
+        }
         try? FileManager.default.removeItem(at: WDARunner.unlockAttemptFile(udid))
         guard let code else { return }
         var attributes = baseQuery(udid)
@@ -306,6 +309,15 @@ nonisolated enum DeviceError: FingertipError {
         case .disconnected: "device_disconnected"
         case .wda: "wda_error"
         case .unsupported: "unsupported"
+        }
+    }
+
+    /// Errors that keep a locked phone locked without anything going wrong with WDA: a reading
+    /// shows the lock screen instead.
+    var isUnlockRefusal: Bool {
+        switch self {
+        case .keypadNotShown, .unlocking, .passcodeRejected, .passcodeUnreadable: true
+        default: false
         }
     }
 
