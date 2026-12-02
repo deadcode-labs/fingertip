@@ -126,6 +126,7 @@
 /* Begin PBXShellScriptBuildPhase section */
 		EE68825B400F3E277A3F39C1 /* Embed fingertip-mcp */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
