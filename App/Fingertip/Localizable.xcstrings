@@ -1414,6 +1414,255 @@
           }
         }
       }
+    },
+    "%@ — %@, iOS %@": {
+      "shouldTranslate": false
+    },
+    "4 or 6 digits": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 o 6 dígitos"
+          }
+        }
+      }
+    },
+    "Check Again": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a revisar"
+          }
+        }
+      }
+    },
+    "Developer Mode is off": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el Modo de desarrollador está desactivado"
+          }
+        }
+      }
+    },
+    "No iPhone is paired with this Mac. Plug one in and tap Trust on it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún iPhone emparejado con esta Mac. Conectá uno y tocá Confiar en él."
+          }
+        }
+      }
+    },
+    "Not installed. Install it with `brew install libimobiledevice`.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No está instalado. Instalalo con `brew install libimobiledevice`."
+          }
+        }
+      }
+    },
+    "Not running. It starts on the next `connect`.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No está corriendo. Arranca en el próximo `connect`."
+          }
+        }
+      }
+    },
+    "Paired, Developer Mode on, connected.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emparejado, Modo de desarrollador activado, conectado."
+          }
+        }
+      }
+    },
+    "Passcode": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Código"
+          }
+        }
+      }
+    },
+    "Ready": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar"
+          }
+        }
+      }
+    },
+    "Removed.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitado."
+          }
+        }
+      }
+    },
+    "Requirements": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requisitos"
+          }
+        }
+      }
+    },
+    "Running on local port %lld.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Corriendo en el puerto local %lld."
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar"
+          }
+        }
+      }
+    },
+    "Saved": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado"
+          }
+        }
+      }
+    },
+    "Saved.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado."
+          }
+        }
+      }
+    },
+    "Signing team": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Equipo de firma"
+          }
+        }
+      }
+    },
+    "Stop": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener"
+          }
+        }
+      }
+    },
+    "Stop WebDriverAgent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener WebDriverAgent"
+          }
+        }
+      }
+    },
+    "WebDriverAgent": {
+      "shouldTranslate": false
+    },
+    "WebDriverAgent running on %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDriverAgent corriendo en %@"
+          }
+        }
+      }
+    },
+    "With a passcode saved, fingertip unlocks this phone when it finds it locked while WebDriverAgent runs. It stays in the Keychain, readable only by this app’s `fingertip-mcp`, and never reaches Claude. Whoever can drive fingertip can then open everything on the phone. If the code doesn’t unlock it, fingertip doesn’t type it again until you save it again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con un código guardado, fingertip desbloquea este teléfono cuando lo encuentra bloqueado mientras corre WebDriverAgent. Queda en el Llavero, legible solo por el `fingertip-mcp` de esta app, y nunca le llega a Claude. Quien pueda manejar fingertip puede entonces abrir todo en el teléfono. Si el código no lo desbloquea, fingertip no lo vuelve a escribir hasta que lo guardes de nuevo."
+          }
+        }
+      }
+    },
+    "fingertip builds WebDriverAgent with your team and starts it on the phone at the first `connect`. The phone has to be paired with this Mac, with Developer Mode and Settings → Developer → Enable UI Automation on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fingertip compila WebDriverAgent con tu equipo y lo arranca en el teléfono en el primer `connect`. El teléfono tiene que estar emparejado con esta Mac, con el Modo de desarrollador y Ajustes → Desarrollador → Enable UI Automation activados."
+          }
+        }
+      }
+    },
+    "iproxy": {
+      "shouldTranslate": false
+    },
+    "not connected": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "desconectado"
+          }
+        }
+      }
+    },
+    "not paired: plug it in and tap Trust": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sin emparejar: conectalo y tocá Confiar"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

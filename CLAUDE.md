@@ -31,6 +31,7 @@ Reference, read when touching that area:
 - Do not work around `sim-use type`'s US-keyboard limit with `paste`: on this machine `paste` returns ok and writes nothing.
 - Never signal a Mac app under the debugger (`MacDriver` refuses with `underDebugger`); Xcode leaves it paused and every AX read hangs.
 - The MCP blocks sensitive Mac apps (terminals, editors with terminals, System Settings, password managers…). Only the user lifts it, with `FINGERTIP_UNRESTRICTED=1` at registration — never add a tool argument for it.
+- A phone's passcode is saved only by the user, in Fingertip → Settings → iPhones (the Keychain, through `fingertip-mcp passcode`). Never add a tool argument that takes or returns it, and never type it again after an attempt that didn't unlock (`passcode_rejected`).
 - iOS Simulator, macOS apps and physical iPhones connected to this Mac only (the iPhone through WebDriverAgent, see `docs/device.md`) — no Android, no phones on another Mac or in a cloud.
 
 ## Language

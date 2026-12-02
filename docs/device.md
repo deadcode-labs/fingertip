@@ -9,7 +9,7 @@ The audience is developers, so this is acceptable:
 - Xcode, signed in to an Apple Developer account (Xcode → Settings → Accounts) with an Apple Development certificate in the keychain.
 - The phone paired with this Mac (plugged in, Trust), Developer Mode on (Settings → Privacy & Security → Developer Mode), and on iOS 17+ Settings → Developer → Enable UI Automation.
 - `iproxy`, from `brew install libimobiledevice`, to forward the port over USB.
-- The phone unlocked when WDA starts. fingertip never types a passcode.
+- The phone unlocked when WDA starts: XCTest can't start on a locked phone. Once WDA runs, fingertip unlocks it by itself if the person saved its passcode (see Unlocking).
 - With several teams in the keychain, `"developmentTeam": "<Team ID>"` in `~/Library/Application Support/fingertip/settings.json`. With one, it is used as is.
 
 Each developer signs WDA with their own team; fingertip ships no signed binary. A free team's profile lasts 7 days, a paid one's about a year; when it expires the phone refuses to run WDA and `connect` fails with `wda_launch_failed` (rebuild by deleting the phone's folder below).
@@ -24,6 +24,24 @@ Each developer signs WDA with their own team; fingertip ships no signed binary. 
 4. **Reuse.** The port and both PIDs go to `wda/devices/<UDID>/state.json`. The runner outlives the MCP: the next process (a `/mcp` reconnect, another session) adopts a server that still answers, and kills what is left of one that doesn't (checking the PID still belongs to `xcodebuild` / `iproxy`).
 5. **Restart.** A connection error on a read stops what is left, starts WDA again and repeats the read once. An action is not repeated (it may have landed): it fails with `device_disconnected` and the next call starts WDA again.
 6. **Disconnect** drops the WDA session only; the server stays up for the next `connect`.
+
+## Unlocking
+
+Opt-in, per phone: the person saves the passcode (4 or 6 digits) in Fingertip → Settings → iPhones. Without one nothing changes: readings show the lock screen and opening an app fails with `device_locked`.
+
+- **Storage.** A generic password in the login Keychain, service `com.maxward.fingertip.device-passcode`, account the UDID. The app doesn't write it: it runs its own `fingertip-mcp passcode set <UDID>` with the code on stdin, so the item trusts that binary, which then reads it without a prompt. The app only asks whether one exists (attributes, no prompt). A `fingertip-mcp` built elsewhere (`.build/`) gets a Keychain prompt the first time it reads it. Never in `settings.json` or the registration's environment (`~/.claude.json` is plain text), and no tool takes it or returns it.
+- **When.** Before `describeUI`, before launching an app and at `connect`, `GET /wda/locked` (one request, a few ms). Locked and with a passcode saved:
+  1. `POST /wda/homescreen` wakes a dark screen and leaves the lock screen up.
+  2. A W3C swipe from 11 pt above the bottom edge to a third of the height brings the keypad (twice at most). If `/wda/locked` turns false meanwhile, Face ID did it.
+  3. Each digit is a `Key` element found with a predicate string (`type == 'XCUIElementTypeKey' AND label == '7'`) and clicked as an element. Taps at the keys' centres lost digits on the XR.
+  4. `/wda/locked` is polled for up to 5 s.
+- **One attempt.** `wda/devices/<UDID>/unlock-attempt` is created before the first digit and removed only when the phone unlocked. While it exists no code is typed and the call fails with `passcode_rejected`: wrong codes disable the phone and may erase it. Saving the passcode again (or removing it) deletes the marker. A process that died mid-typing also leaves it: one more reason to save the code again rather than retry.
+
+Measured on the XR, locked with the screen off for 60 s: 17 s from waking to unlocked (1 s settle, the keypad at once, six clicks, the unlock animation).
+
+## Watching it from the app
+
+Settings → iPhones shows iproxy, the signing team and each phone CoreDevice knows (paired, Developer Mode, connected), whether WDA runs on it with its local port, a Stop button and the passcode field. The menu bar menu lists the phones WDA runs on, with Stop. Both read `state.json` and check that its runner PID is still `xcodebuild`: no HTTP and no timer, when the pane or the menu opens (the pane also has Check Again). WDA costs the phone battery while it runs; Stop ends `xcodebuild` and `iproxy`, and an MCP still using the phone starts it again on its next call (a read retries at once, an action fails with `device_disconnected` first).
 
 ## Mapping
 
@@ -65,12 +83,12 @@ iPhone XR, iOS 18.7.12, USB, Xcode 27.0, WDA `c096314`, 2026-12-02:
 - `press_button lock` (`/wda/lock`) is unreliable: it locked the XR once, and later answered "Timed out while waiting until the screen gets locked" with the phone still unlocked.
 - The back gesture from the left edge isn't recognised through `/actions` (from x = 0 or 5); tap the Back button. A horizontal swipe elsewhere works (home screen pages).
 - `press_button` `side-button`, `siri` and `apple-pay`, `set_value`, `toggle`, `select` and recording are `unsupported` on a phone.
-- On a locked phone, reads show the lock screen and opening an app fails with `device_locked`.
+- On a locked phone without a saved passcode, reads show the lock screen and opening an app fails with `device_locked`. WDA can't be started on a locked phone at all, passcode or not.
 - Apps with poor accessibility (games, canvas) expose little: use `screenshot`.
 
 ## Privacy
 
-A personal phone holds messages, mail and bank apps, and there is no block list for iOS apps yet: an agent connected to the phone can read and drive any of them. Screenshots and readings stay where test sessions already go and are sent nowhere. Third-party apps may forbid automation in their terms; it is the developer's call.
+A personal phone holds messages, mail and bank apps, and there is no block list for iOS apps yet: an agent connected to the phone can read and drive any of them. With a passcode saved, that includes a phone left locked: whoever can drive fingertip can open it. Screenshots and readings stay where test sessions already go and are sent nowhere. Third-party apps may forbid automation in their terms; it is the developer's call.
 
 ## Licence
 

@@ -33,6 +33,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         let runner = await runner()
         await runner.setName(device.name)
         _ = try await runner.ensureRunning()
+        try await unlockIfLocked()
     }
 
     // MARK: - Reading
@@ -42,6 +43,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     private static let excluded = "visible,accessible,focused,placeholderValue,nativeFrame,traits,minValue,maxValue,customActions,nativeAccessibilityElement,frame"
 
     public func describeUI() async throws -> ScreenHierarchy {
+        try await unlockIfLocked()
         let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
         guard let root = tree as? [String: Any] else { throw DeviceError.wda("`/source` didn't return a tree") }
         let screen = Self.rect(root["rect"]) ?? .zero
@@ -174,6 +176,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     }
 
     public func launch(bundleID: String) async throws {
+        try await unlockIfLocked()
         _ = try await call("POST", "/wda/apps/launch", body: ["bundleId": bundleID], session: true)
         await runner().setLastLaunched(bundleID)
     }
@@ -192,6 +195,84 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         await runner().dropSession()
         await runner().setLastLaunched(nil)
         return nil
+    }
+
+    // MARK: - Unlocking
+
+    /// Unlocks the phone with the passcode the person saved, if it is locked and there is one;
+    /// without one it stays locked and readings show the lock screen. A code is typed once:
+    /// while the attempt marker is there (the code didn't unlock it, or the process died while
+    /// typing it) it fails with `passcode_rejected` until the person saves the passcode again.
+    private func unlockIfLocked() async throws {
+        guard try await isLocked(), let code = DevicePasscode.load(udid: udid) else { return }
+        let name = await runner().name
+        let marker = WDARunner.unlockAttemptFile(udid)
+        guard !FileManager.default.fileExists(atPath: marker.path) else { throw DeviceError.passcodeRejected(name) }
+
+        // `/wda/homescreen` wakes a dark screen and leaves the lock screen up; a swipe up from
+        // the bottom edge then brings the keypad (or Face ID unlocks it first).
+        _ = try? await call("POST", "/wda/homescreen")
+        try await Task.sleep(for: .seconds(1))
+        let size = try await call("GET", "/window/size") as? [String: Any]
+        let width = (size?["width"] as? NSNumber)?.doubleValue ?? 375
+        let height = (size?["height"] as? NSNumber)?.doubleValue ?? 812
+        var keys: [Character: String] = [:]
+        for _ in 1...2 {
+            try await swipeUp(x: width / 2, from: height - 11, to: height / 3)
+            for _ in 1...10 {
+                if !(try await isLocked()) { return }
+                if let first = code.first, let id = try await keyElement(first) {
+                    keys[first] = id
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            if !keys.isEmpty { break }
+        }
+        guard !keys.isEmpty else { throw DeviceError.locked(name) }
+        for digit in Set(code) where keys[digit] == nil {
+            guard let id = try await keyElement(digit) else { throw DeviceError.locked(name) }
+            keys[digit] = id
+        }
+
+        // Keys are clicked as elements: taps at their centre lost digits on the XR.
+        try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: marker.path, contents: nil)
+        for digit in code {
+            _ = try await call("POST", "/element/\(keys[digit]!)/click", session: true)
+        }
+        for _ in 1...10 {
+            try await Task.sleep(for: .milliseconds(500))
+            if !(try await isLocked()) {
+                try? FileManager.default.removeItem(at: marker)
+                FileHandle.standardError.write(Data("wda: unlocked \(name) with the saved passcode\n".utf8))
+                return
+            }
+        }
+        throw DeviceError.passcodeRejected(name)
+    }
+
+    private func isLocked() async throws -> Bool {
+        (try await call("GET", "/wda/locked", retries: true) as? NSNumber)?.boolValue ?? false
+    }
+
+    private func keyElement(_ digit: Character) async throws -> String? {
+        let predicate = "type == 'XCUIElementTypeKey' AND label == '\(digit)'"
+        let found = try? await call("POST", "/element", body: ["using": "predicate string", "value": predicate], session: true)
+        return (found as? [String: Any])?["ELEMENT"] as? String
+    }
+
+    private func swipeUp(x: Double, from startY: Double, to endY: Double) async throws {
+        let finger: [String: Any] = [
+            "type": "pointer", "id": "finger", "parameters": ["pointerType": "touch"],
+            "actions": [
+                ["type": "pointerMove", "duration": 0, "x": x, "y": startY],
+                ["type": "pointerDown", "button": 0],
+                ["type": "pointerMove", "duration": 250, "x": x, "y": endY],
+                ["type": "pointerUp", "button": 0],
+            ],
+        ]
+        _ = try await call("POST", "/actions", body: ["actions": [finger]], session: true)
     }
 
     // MARK: - Calls

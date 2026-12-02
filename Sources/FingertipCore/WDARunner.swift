@@ -54,8 +54,11 @@ actor WDARunner {
 
     // MARK: - Paths
 
-    private static let root = URL.applicationSupportDirectory.appending(path: "fingertip/wda", directoryHint: .isDirectory)
-    private var folder: URL { Self.root.appending(path: "devices/\(udid)", directoryHint: .isDirectory) }
+    fileprivate static let root = URL.applicationSupportDirectory.appending(path: "fingertip/wda", directoryHint: .isDirectory)
+    fileprivate static func folder(_ udid: String) -> URL { root.appending(path: "devices/\(udid)", directoryHint: .isDirectory) }
+    private var folder: URL { Self.folder(udid) }
+    /// Present from the moment a passcode starts being typed until the phone unlocks.
+    static func unlockAttemptFile(_ udid: String) -> URL { folder(udid).appending(path: "unlock-attempt") }
     private var derivedData: URL { folder.appending(path: "DerivedData", directoryHint: .isDirectory) }
     private var stampFile: URL { folder.appending(path: "stamp.txt") }
     private var stateFile: URL { folder.appending(path: "state.json") }
@@ -237,7 +240,7 @@ actor WDARunner {
         forward.standardInput = FileHandle.nullDevice
         try forward.run()
         self.forward = forward
-        saveState(State(port: port, runnerPID: runner.processIdentifier, forwardPID: forward.processIdentifier))
+        saveState(State(port: port, runnerPID: runner.processIdentifier, forwardPID: forward.processIdentifier, name: name))
 
         let base = URL(string: "http://127.0.0.1:\(port)")!
         let deadline = ContinuousClock.now + .seconds(90)
@@ -278,10 +281,12 @@ actor WDARunner {
 
     // MARK: - Leftovers
 
-    private struct State: Codable {
+    fileprivate struct State: Codable {
         var port: Int
         var runnerPID: Int32
         var forwardPID: Int32
+        /// The phone's name, for the app's menu; absent in files from 0.9.x.
+        var name: String?
     }
 
     private func saveState(_ state: State) {
@@ -296,6 +301,12 @@ actor WDARunner {
         }
         let base = URL(string: "http://127.0.0.1:\(state.port)")!
         if await WDAClient.isAlive(base) {
+            // A file from 0.9.x has no name, which the app's menu shows.
+            if state.name == nil, name != udid {
+                var named = state
+                named.name = name
+                saveState(named)
+            }
             FileHandle.standardError.write(Data("wda: reusing the server on port \(state.port) for \(name)\n".utf8))
             return base
         }
@@ -318,17 +329,19 @@ actor WDARunner {
     }
 
     /// Only if the PID still belongs to that program: a PID is reused after its process exits.
-    private static func kill(_ pid: Int32, named expected: String) {
-        var buffer = [CChar](repeating: 0, count: 256)
-        guard proc_name(pid, &buffer, UInt32(buffer.count)) > 0,
-              String(cString: buffer) == expected
-        else { return }
+    fileprivate static func kill(_ pid: Int32, named expected: String) {
+        guard isRunning(pid, named: expected) else { return }
         Darwin.kill(pid, SIGTERM)
+    }
+
+    fileprivate static func isRunning(_ pid: Int32, named expected: String) -> Bool {
+        var buffer = [CChar](repeating: 0, count: 256)
+        return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 && String(cString: buffer) == expected
     }
 
     // MARK: - Utilities
 
-    private static func iproxyPath() -> URL? {
+    fileprivate static func iproxyPath() -> URL? {
         let fromPath = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
         return (fromPath + ["/opt/homebrew/bin", "/usr/local/bin"])
             .map { URL(filePath: $0).appending(path: "iproxy") }
@@ -359,6 +372,51 @@ actor WDARunner {
         let errors = lines.filter { $0.contains("error:") || $0.contains("Error Domain=") }
         let picked = errors.isEmpty ? Array(lines.suffix(8)) : Array(errors.prefix(8))
         return picked.joined(separator: "\n")
+    }
+}
+
+// MARK: - For the app
+
+/// What the app shows about WDA without asking it anything: the state file the MCP keeps and
+/// whether its runner PID is still `xcodebuild`. Cheap enough to read each time a menu opens.
+public nonisolated enum WDAServer {
+    public struct Running: Sendable, Hashable, Identifiable {
+        public let udid: String
+        public let name: String
+        public let port: Int
+        public var id: String { udid }
+    }
+
+    /// Every phone WDA runs on now.
+    public static func running() -> [Running] {
+        let devices = WDARunner.root.appending(path: "devices", directoryHint: .isDirectory)
+        let udids = (try? FileManager.default.contentsOfDirectory(atPath: devices.path)) ?? []
+        return udids.sorted().compactMap { udid in
+            guard let state = state(udid), WDARunner.isRunning(state.runnerPID, named: "xcodebuild") else { return nil }
+            return Running(udid: udid, name: state.name ?? udid, port: state.port)
+        }
+    }
+
+    /// Where `iproxy` is, or nil when it isn't installed.
+    public static func iproxy() -> URL? { WDARunner.iproxyPath() }
+
+    /// The team WDA is signed with, as "id (name)"; throws what the person must fix.
+    public static func signingTeam() throws -> String {
+        let team = try SigningTeam.chosen()
+        return team.name == team.id ? team.id : "\(team.id) (\(team.name))"
+    }
+
+    /// Stops WDA on the phone. An MCP using it gets no answer on its next call and starts it again.
+    public static func stop(udid: String) {
+        guard let state = state(udid) else { return }
+        WDARunner.kill(state.runnerPID, named: "xcodebuild")
+        WDARunner.kill(state.forwardPID, named: "iproxy")
+        try? FileManager.default.removeItem(at: WDARunner.folder(udid).appending(path: "state.json"))
+    }
+
+    private static func state(_ udid: String) -> WDARunner.State? {
+        guard let data = try? Data(contentsOf: WDARunner.folder(udid).appending(path: "state.json")) else { return nil }
+        return try? JSONDecoder().decode(WDARunner.State.self, from: data)
     }
 }
 
