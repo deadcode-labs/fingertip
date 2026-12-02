@@ -1,0 +1,239 @@
+//
+//  DeviceDriver.swift
+//  FingertipCore
+//
+//  A physical iPhone through WebDriverAgent. The screen is `GET /source` (the real
+//  accessibility tree, in points), actions are WDA's touch and keyboard routes. The server
+//  belongs to `WDARunner`, shared by every driver of the same phone. See docs/device.md.
+//
+
+import CoreGraphics
+import Foundation
+
+public nonisolated struct DeviceDriver: ScreenDriver {
+    public let udid: String
+
+    public init(udid: String) {
+        self.udid = udid
+    }
+
+    public var name: String { "WebDriverAgent" }
+
+    private func runner() async -> WDARunner { await WDARunner.forDevice(udid) }
+
+    /// Checks the phone can be driven, then makes sure WDA runs on it. The first time that
+    /// starts a build and fails with `wda_building` until it ends.
+    public func preflight() async throws {
+        guard let device = try await Devicectl.list().first(where: { $0.udid == udid }) else {
+            throw DeviceError.notFound(udid)
+        }
+        guard device.isPaired else { throw DeviceError.notPaired(device.name) }
+        guard device.isDeveloperModeOn else { throw DeviceError.developerModeOff(device.name) }
+        guard device.isConnected else { throw DeviceError.notConnected(device.name) }
+        let runner = await runner()
+        await runner.setName(device.name)
+        _ = try await runner.ensureRunning()
+    }
+
+    // MARK: - Reading
+
+    /// Attributes that cost time to compute and that the reading doesn't use. Visibility is
+    /// the expensive one; elements off the screen are dropped by their frame instead.
+    private static let excluded = "visible,accessible,focused,placeholderValue,nativeFrame,traits,minValue,maxValue,customActions,nativeAccessibilityElement,frame"
+
+    public func describeUI() async throws -> ScreenHierarchy {
+        let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
+        guard let root = tree as? [String: Any] else { throw DeviceError.wda("`/source` didn't return a tree") }
+        let screen = Self.rect(root["rect"]) ?? .zero
+
+        var elements: [UIElement] = []
+        Self.flatten(root, region: "Content", screen: screen, into: &elements)
+        for index in elements.indices { elements[index].alias = index + 1 }
+
+        let app = try await call("GET", "/wda/activeAppInfo", retries: true) as? [String: Any]
+        var vanished: [String] = []
+        if let launched = await runner().lastLaunched, try await isNotRunning(launched) {
+            vanished = [launched]
+        }
+        return ScreenHierarchy(
+            elements: elements,
+            screenSize: screen.size,
+            appLabel: (root["label"] as? String)?.nilIfEmpty ?? (app?["name"] as? String)?.nilIfEmpty,
+            appPackage: (app?["bundleId"] as? String)?.nilIfEmpty,
+            vanishedApps: vanished
+        )
+    }
+
+    /// Depth first, so the list reads top to bottom like sim-use's. Bars set the region of
+    /// what they contain; only elements with something to tell them apart, inside the screen,
+    /// are kept.
+    private static func flatten(_ node: [String: Any], region: String, screen: CGRect, into elements: inout [UIElement]) {
+        let type = node["type"] as? String ?? "Other"
+        let region = switch type {
+        case "NavigationBar", "StatusBar": "Top"
+        case "TabBar", "Toolbar", "Keyboard": "Bottom"
+        default: region
+        }
+        if let bounds = rect(node["rect"]), type != "Application" {
+            let label = (node["label"] as? String)?.nilIfEmpty
+            var text = (node["value"] as? String)?.nilIfEmpty
+            var shownLabel = label
+            // On a StaticText the visible text is its label, and WDA often repeats it as the value.
+            if type == "StaticText" || type == "TextView", text == nil {
+                text = label
+                shownLabel = nil
+            }
+            if shownLabel == text { shownLabel = nil }
+            let element = UIElement(
+                alias: nil,
+                identifier: (node["rawIdentifier"] as? String)?.nilIfEmpty,
+                text: text,
+                label: shownLabel,
+                type: type,
+                region: region,
+                bounds: bounds,
+                isEnabled: (node["isEnabled"] as? String) != "0"
+            )
+            // A bare `Other` with only an identifier is layout (`label-view`), and a scroll bar is
+            // chrome: nothing to read or tap.
+            let isLayout = type == "Other" && (label == nil && text == nil || label?.contains("scroll bar") == true)
+            if element.hasIdentity, !isLayout, !bounds.isEmpty, screen.isEmpty || screen.intersects(bounds) {
+                elements.append(element)
+            }
+        }
+        for child in node["children"] as? [[String: Any]] ?? [] {
+            flatten(child, region: region, screen: screen, into: &elements)
+        }
+    }
+
+    private static func rect(_ value: Any?) -> CGRect? {
+        guard let rect = value as? [String: Any] else { return nil }
+        func number(_ key: String) -> Double { (rect[key] as? NSNumber)?.doubleValue ?? 0 }
+        return CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
+    }
+
+    /// `apps/state` 1 is "not running". In the foreground or not, any other state is alive.
+    private func isNotRunning(_ bundleID: String) async throws -> Bool {
+        let state = try await call("POST", "/wda/apps/state", body: ["bundleId": bundleID], session: true, retries: true)
+        return (state as? NSNumber)?.intValue == 1
+    }
+
+    // MARK: - Actions
+
+    @discardableResult
+    public func perform(_ action: DeviceAction) async throws -> [DeliveryStep] {
+        switch action {
+        case .tap(_, let point):
+            // The inspector re-read just before, so the point is the element's centre now.
+            _ = try await call("POST", "/wda/tap", body: ["x": point.x, "y": point.y], session: true)
+        case .inputText(let text):
+            _ = try await call("POST", "/wda/keys", body: ["value": text.map(String.init)], session: true)
+        case .eraseText(let characters):
+            _ = try await call("POST", "/wda/keys", body: ["value": Array(repeating: "\u{8}", count: characters)], session: true)
+        case .submit:
+            _ = try await call("POST", "/wda/keys", body: ["value": ["\n"]], session: true)
+        case .swipe(let from, let to):
+            // W3C actions, not `dragfromtoforduration`: that one presses for its duration before
+            // moving, which a list takes as a long press.
+            let finger: [String: Any] = [
+                "type": "pointer", "id": "finger", "parameters": ["pointerType": "touch"],
+                "actions": [
+                    ["type": "pointerMove", "duration": 0, "x": from.x, "y": from.y],
+                    ["type": "pointerDown", "button": 0],
+                    ["type": "pointerMove", "duration": 400, "x": to.x, "y": to.y],
+                    ["type": "pointerUp", "button": 0],
+                ],
+            ]
+            _ = try await call("POST", "/actions", body: ["actions": [finger]], session: true)
+        case .pressButton(let button):
+            switch button {
+            // `/wda/pressButton` with `home` answers ok and does nothing (iPhone XR, iOS 18.7).
+            case "home": _ = try await call("POST", "/wda/homescreen")
+            case "lock": _ = try await call("POST", "/wda/lock")
+            default: throw DeviceError.unsupported("press_button \(button)")
+            }
+        case .setValue, .toggle, .select:
+            throw DeviceError.unsupported(action.caption)
+        }
+        return []
+    }
+
+    public func screenshot() async throws -> Data {
+        guard let encoded = try await call("GET", "/screenshot", retries: true) as? String,
+              let png = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
+        else { throw DeviceError.wda("`/screenshot` didn't return an image") }
+        return png
+    }
+
+    public func startRecording(to url: URL) async throws {
+        throw DeviceError.unsupported("start_recording")
+    }
+
+    public func stopRecording() async throws -> URL {
+        throw RecordingError.notRecording
+    }
+
+    public func launch(bundleID: String) async throws {
+        _ = try await call("POST", "/wda/apps/launch", body: ["bundleId": bundleID], session: true)
+        await runner().setLastLaunched(bundleID)
+    }
+
+    /// Fails if the app wasn't running, like the simulator's.
+    public func terminate(bundleID: String) async throws {
+        let terminated = try await call("POST", "/wda/apps/terminate", body: ["bundleId": bundleID], session: true)
+        if (terminated as? NSNumber)?.boolValue == false {
+            throw DeviceError.wda("\(bundleID) wasn't running")
+        }
+    }
+
+    /// Only the WDA session goes: the server stays up for the next `connect`.
+    @discardableResult
+    public func disconnect() async -> URL? {
+        await runner().dropSession()
+        await runner().setLastLaunched(nil)
+        return nil
+    }
+
+    // MARK: - Calls
+
+    /// One WDA call. An expired session is made again once. A server that stopped answering is
+    /// started again and, for reads (`retries`), the call repeats once; an action is not
+    /// repeated, since it may have landed.
+    private func call(
+        _ method: String, _ path: String, body: Any? = nil, session: Bool = false, retries: Bool = false
+    ) async throws -> Any? {
+        let runner = await runner()
+        var attempts = 0
+        while true {
+            attempts += 1
+            let base: URL
+            var fullPath = path
+            if session {
+                let (url, id) = try await runner.session()
+                base = url
+                fullPath = "/session/\(id)\(path)"
+            } else {
+                base = try await runner.ensureRunning()
+            }
+            do {
+                return try await WDAClient.call(base, method, fullPath, body: body)
+            } catch is WDAClient.InvalidSession {
+                await runner.dropSession()
+                guard attempts < 2 else { throw DeviceError.wda("the session expired twice in a row") }
+            } catch let error as DeviceError {
+                // iOS refuses to open an app on a locked phone; say what the person must do.
+                if case .wda(let message) = error, message.contains("could not be, unlocked") {
+                    throw DeviceError.locked(await runner.name)
+                }
+                guard case .disconnected = error else { throw error }
+                await runner.invalidate()
+                guard retries, attempts < 2 else { throw error }
+                FileHandle.standardError.write(Data("wda: no answer (\(error.errorDescription ?? "")); starting it again\n".utf8))
+            }
+        }
+    }
+}
+
+private nonisolated extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

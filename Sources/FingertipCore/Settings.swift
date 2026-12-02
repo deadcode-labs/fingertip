@@ -31,6 +31,9 @@ public nonisolated struct FingertipSettings: Codable, Equatable, Sendable {
     /// Whether the app and the MCP send crash reports to Sentry. Optional so an older
     /// settings file decodes; `nil` is on.
     public var sendsCrashReports: Bool?
+    /// Team ID WebDriverAgent is signed with for a physical iPhone. `nil` uses the only team
+    /// with an Apple Development certificate; with several, connecting asks for this.
+    public var developmentTeam: String?
 
     public nonisolated init(runsDirectory: URL? = nil, screenshotsDirectory: URL? = nil, recordingsDirectory: URL? = nil) {
         self.runsDirectory = runsDirectory
