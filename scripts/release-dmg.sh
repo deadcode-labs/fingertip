@@ -12,7 +12,7 @@
 # Sparkle signs the DMG with the EdDSA key stored in the login Keychain under
 # the account "fingertip" (its public half is SUPublicEDKey in App/Info.plist).
 # Back it up with:
-#   build/release-dmg/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account fingertip -x fingertip-sparkle.key
+#   ~/Developer/ARTIFACTS/builds/fingertip/build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account fingertip -x fingertip-sparkle.key
 
 set -e
 
@@ -22,8 +22,10 @@ SIGN_IDENTITY="Developer ID Application: Maximiliano Ward (${TEAM_ID})"
 NOTARY_PROFILE="fingertip-notary"
 SPARKLE_ACCOUNT="fingertip"
 
-BUILD_DIR="${REPO_ROOT}/build/release-dmg"
-DIST_DIR="${REPO_ROOT}/dist"
+# Outside the repo, so release builds of every project live in one place.
+ARTIFACTS_DIR="${FINGERTIP_ARTIFACTS_DIR:-${HOME}/Developer/ARTIFACTS/builds/fingertip}"
+BUILD_DIR="${ARTIFACTS_DIR}/build"
+DIST_DIR="${ARTIFACTS_DIR}/dist"
 ARCHIVE_PATH="${BUILD_DIR}/Fingertip.xcarchive"
 EXPORT_PATH="${BUILD_DIR}/export"
 EXPORT_OPTIONS_PATH="${BUILD_DIR}/export-options.plist"
