@@ -10,7 +10,7 @@ It runs as **`fingertip-mcp`**, an MCP server, so Claude Code — or any other M
 
 ## Requirements
 
-- macOS 27 and Xcode 27 (Swift 6.2 or later)
+- macOS 26 or later, with Xcode 26 or later (Swift 6.2 or later)
 - For simulators: [`sim-use`](https://github.com/lycorp-jp/sim-use) and a booted simulator
 
   ```bash
