@@ -17,7 +17,7 @@ let concurrency: [SwiftSetting] = [
 
 let package = Package(
     name: "FingertipCore",
-    platforms: [.macOS("27.0")],
+    platforms: [.macOS("26.0")],
     products: [
         .library(name: "FingertipCore", targets: ["FingertipCore"]),
         .executable(name: "fingertip-mcp", targets: ["fingertip-mcp"]),

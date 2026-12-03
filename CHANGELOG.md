@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Fingertip and `fingertip-mcp` run on macOS 26 and later, not only macOS 27: the minimum was set to the version of the Mac they were built on, and nothing in them needs 27. Built and checked on macOS 27; not yet run on a macOS 26 Mac.
+
 ## [0.11.0] - 2026-12-02
 
 ### Added
