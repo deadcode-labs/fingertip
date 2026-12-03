@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-03
+
 ### Changed
 - Fingertip and `fingertip-mcp` run on macOS 26 and later, not only macOS 27: the minimum was set to the version of the Mac they were built on, and nothing in them needs 27. Built and checked on macOS 27; not yet run on a macOS 26 Mac.
 
@@ -176,7 +178,8 @@ First release. fingertip lets an agent see and drive an iOS simulator or a macOS
 ### Removed
 - `MaestroDriver`, the XCUITest hierarchy parsing and Maestro as a dependency.
 
-[Unreleased]: https://github.com/deadcode-labs/fingertip/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/deadcode-labs/fingertip/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/deadcode-labs/fingertip/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/deadcode-labs/fingertip/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/deadcode-labs/fingertip/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/deadcode-labs/fingertip/compare/v0.8.1...v0.9.0

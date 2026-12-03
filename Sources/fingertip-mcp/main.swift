@@ -34,12 +34,12 @@ if let status = DevicePasscode.runCommand(Array(CommandLine.arguments.dropFirst(
 // up AppKit, which `MacDriver` reaches through `NSWorkspace` and `NSRunningApplication`.
 _ = NSApplication.shared
 
-CrashReporting.start(release: "fingertip@0.11.0")
+CrashReporting.start(release: "fingertip@0.11.1")
 
 let session = Session()
 let server = MCPServer(
     name: "fingertip",
-    version: "0.11.0",
+    version: "0.11.1",
     instructions: """
     Manually test an iOS simulator or a macOS app: read the screen, tap, type, scroll and verify. \
     Typical flow: `list_targets` → `connect` → `relaunch_app` for a clean start → `read_screen` → actions \
