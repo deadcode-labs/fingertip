@@ -57,6 +57,15 @@ actor WDARunner {
     func setLastLaunched(_ bundleID: String?) { lastLaunched = bundleID }
     func setLeftLocked(_ reason: LeftLocked?) { leftLocked = reason }
 
+    private var unlocking = false
+    /// False when an unlock attempt already runs in this process.
+    func beginUnlock() -> Bool {
+        guard !unlocking else { return false }
+        unlocking = true
+        return true
+    }
+    func endUnlock() { unlocking = false }
+
     // MARK: - Paths
 
     fileprivate static let root = URL.applicationSupportDirectory.appending(path: "fingertip/wda", directoryHint: .isDirectory)
@@ -397,7 +406,7 @@ public nonisolated enum WDAServer {
         let devices = WDARunner.root.appending(path: "devices", directoryHint: .isDirectory)
         let udids = (try? FileManager.default.contentsOfDirectory(atPath: devices.path)) ?? []
         return udids.sorted().compactMap { udid in
-            guard let state = state(udid), WDARunner.isRunning(state.runnerPID, named: "xcodebuild") else { return nil }
+            guard let state = state(udid), isOurs(state.runnerPID, named: "xcodebuild", udid: udid) else { return nil }
             return Running(udid: udid, name: state.name ?? udid, port: state.port)
         }
     }
@@ -414,9 +423,22 @@ public nonisolated enum WDAServer {
     /// Stops WDA on the phone. An MCP using it gets no answer on its next call and starts it again.
     public static func stop(udid: String) {
         guard let state = state(udid) else { return }
-        WDARunner.kill(state.runnerPID, named: "xcodebuild")
-        WDARunner.kill(state.forwardPID, named: "iproxy")
+        if isOurs(state.runnerPID, named: "xcodebuild", udid: udid) { WDARunner.kill(state.runnerPID, named: "xcodebuild") }
+        if isOurs(state.forwardPID, named: "iproxy", udid: udid) { WDARunner.kill(state.forwardPID, named: "iproxy") }
         try? FileManager.default.removeItem(at: WDARunner.folder(udid).appending(path: "state.json"))
+    }
+
+    /// The PID still runs that program and started before the state file was written: a PID
+    /// reused by another `xcodebuild` after WDA's died started later.
+    private static func isOurs(_ pid: Int32, named expected: String, udid: String) -> Bool {
+        guard WDARunner.isRunning(pid, named: expected) else { return false }
+        let file = WDARunner.folder(udid).appending(path: "state.json")
+        guard let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        let started = Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec))
+        return started <= written.addingTimeInterval(1)
     }
 
     private static func state(_ udid: String) -> WDARunner.State? {

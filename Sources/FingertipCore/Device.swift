@@ -184,7 +184,11 @@ public nonisolated enum DevicePasscode {
         guard status == errSecSuccess, let data = result as? Data else {
             throw DeviceError.passcodeUnreadable(name, status)
         }
-        return String(data: data, encoding: .utf8)
+        // Something else wrote it: unusable, which is not the same as none.
+        guard let code = String(data: data, encoding: .utf8), isValid(code) else {
+            throw DeviceError.passcodeUnreadable(name, errSecDecode)
+        }
+        return code
     }
 
     /// Whether one is saved, without reading it: asking for attributes only prompts no one.
@@ -215,7 +219,7 @@ public nonisolated enum DevicePasscode {
             status = deleted == errSecItemNotFound ? errSecSuccess : deleted
         }
         guard status == errSecSuccess else {
-            throw DeviceError.wda("the Keychain refused the change (\(status))")
+            throw DeviceError.keychain("the Keychain refused the change (\(status))")
         }
         try? FileManager.default.removeItem(at: WDARunner.unlockAttemptFile(udid))
     }
@@ -292,6 +296,7 @@ nonisolated enum DeviceError: FingertipError {
     /// WDA stopped answering (cable, reboot, the runner died).
     case disconnected(String)
     case wda(String)
+    case keychain(String)
     case unsupported(String)
 
     var code: String {
@@ -316,16 +321,8 @@ nonisolated enum DeviceError: FingertipError {
         case .uiAutomationDisabled: "ui_automation_disabled"
         case .disconnected: "device_disconnected"
         case .wda: "wda_error"
+        case .keychain: "keychain_error"
         case .unsupported: "unsupported"
-        }
-    }
-
-    /// Errors that keep a locked phone locked without anything going wrong with WDA: a reading
-    /// shows the lock screen instead.
-    var isUnlockRefusal: Bool {
-        switch self {
-        case .keypadNotShown, .unlocking, .passcodeRejected, .passcodeUnreadable: true
-        default: false
         }
     }
 
@@ -396,6 +393,8 @@ nonisolated enum DeviceError: FingertipError {
             "WebDriverAgent stopped answering (\(detail)). Check the cable and that the phone is unlocked, then `connect` again."
         case .wda(let message):
             "WebDriverAgent: \(message)"
+        case .keychain(let message):
+            "Keychain: \(message)"
         case .unsupported(let action):
             "«\(action)» isn't available on a physical iPhone."
         }

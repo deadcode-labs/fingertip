@@ -632,7 +632,8 @@ private struct PhoneSection: View {
         Task {
             let result = await Task.detached { SetupService.savePasscode(code, udid: udid) }.value
             passcodeResult = result
-            passcode = ""
+            // Kept after a failure, to retry without typing it again.
+            if result.passed { passcode = "" }
             passcodeSaved = DevicePasscode.isSaved(udid: udid)
         }
     }

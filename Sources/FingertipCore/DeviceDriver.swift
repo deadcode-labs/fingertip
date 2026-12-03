@@ -48,9 +48,12 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         // app are where those errors reach the agent.
         do {
             try await unlockIfLocked(force: false)
-        } catch let error as DeviceError where error.isUnlockRefusal {
+        } catch {
+            // Whatever stopped it (no keypad, Keychain, a WDA error mid-attempt), the reading
+            // goes on and shows the lock screen; `/source` fails by itself if WDA is gone.
             await runner().setLeftLocked(.unlockFailed)
-            FileHandle.standardError.write(Data("wda: reading the lock screen: \(error.errorDescription ?? "")\n".utf8))
+            let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            FileHandle.standardError.write(Data("wda: reading the lock screen: \(reason)\n".utf8))
         }
         let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
         guard let root = tree as? [String: Any] else { throw DeviceError.wda("`/source` didn't return a tree") }
@@ -226,7 +229,22 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         // (no keypad, Keychain refused): repeating it on every `wait_for` poll would swipe the
         // lock screen every few seconds or show a Keychain dialog each time.
         if !force, await runner.leftLocked != nil { return }
+        // Without a passcode there is nothing to attempt, and no marker to leave behind.
+        guard DevicePasscode.isSaved(udid: udid) else { return }
         let name = await runner.name
+        // One attempt at a time in this process too: the marker only tells processes apart.
+        guard await runner.beginUnlock() else { throw DeviceError.unlocking(name) }
+        do {
+            try await attemptUnlock(runner: runner, name: name)
+            await runner.endUnlock()
+        } catch {
+            await runner.endUnlock()
+            throw error
+        }
+    }
+
+    /// Wakes the phone, brings up the keypad and types the saved code, under the attempt marker.
+    private func attemptUnlock(runner: WDARunner, name: String) async throws {
         let marker = WDARunner.unlockAttemptFile(udid)
         // The marker first: a blocked attempt mustn't read the Keychain (another binary gets a prompt).
         if let blocked = UnlockMarker.blocked(marker) { throw blocked == .inProgress ? DeviceError.unlocking(name) : DeviceError.passcodeRejected(name) }
@@ -400,8 +418,18 @@ private nonisolated enum UnlockMarker {
 
     static func claim(_ url: URL) -> Claim {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard descriptor >= 0 else { return blocked(url) == .inProgress ? .inProgress : .rejected }
+        var descriptor: Int32 = -1
+        for _ in 1...3 {
+            descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            if descriptor >= 0 { break }
+            // Gone again between `open` and the read (another attempt just ended): try again.
+            switch blocked(url) {
+            case .inProgress: return .inProgress
+            case .rejected: return .rejected
+            case nil: continue
+            }
+        }
+        guard descriptor >= 0 else { return .inProgress }
         let token = "\(getpid()) \(UUID().uuidString)"
         let bytes = Array(token.utf8)
         _ = write(descriptor, bytes, bytes.count)
