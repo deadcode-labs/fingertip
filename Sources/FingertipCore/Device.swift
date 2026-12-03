@@ -193,35 +193,38 @@ public nonisolated enum DevicePasscode {
 
     /// Whether one is saved, without reading it: asking for attributes only prompts no one.
     public static func isSaved(udid: String) -> Bool {
+        attributesStatus(udid) == errSecSuccess
+    }
+
+    /// False only when the Keychain says there is none; any other answer leaves it to `load`.
+    static func mayBeSaved(udid: String) -> Bool {
+        attributesStatus(udid) != errSecItemNotFound
+    }
+
+    private static func attributesStatus(_ udid: String) -> OSStatus {
         var query = baseQuery(udid)
         query[kSecReturnAttributes as String] = true
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        return SecItemCopyMatching(query as CFDictionary, nil)
     }
 
     /// Saves `code`, or removes the saved one when it is nil. Either way the phone gets a new
     /// attempt: saving again is how the person says the code is right now.
     static func save(_ code: String?, udid: String) throws {
-        let status: OSStatus
-        if let code {
-            // Updated in place: a failed write keeps the code that was there.
-            let data = Data(code.utf8)
-            let updated = SecItemUpdate(baseQuery(udid) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            if updated == errSecItemNotFound {
-                var attributes = baseQuery(udid)
-                attributes[kSecValueData as String] = data
-                attributes[kSecAttrLabel as String] = "fingertip: passcode of iPhone \(udid)"
-                status = SecItemAdd(attributes as CFDictionary, nil)
-            } else {
-                status = updated
-            }
-        } else {
-            let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
-            status = deleted == errSecItemNotFound ? errSecSuccess : deleted
-        }
-        guard status == errSecSuccess else {
-            throw DeviceError.keychain("the Keychain refused the change (\(status))")
+        // Deleted and added again, not updated: the item trusts the binary that created it, and
+        // that has to be the one saving now. If the add fails the old code is gone too.
+        let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
+        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+            throw DeviceError.keychain("the Keychain didn't let the saved passcode be replaced (\(deleted))")
         }
         try? FileManager.default.removeItem(at: WDARunner.unlockAttemptFile(udid))
+        guard let code else { return }
+        var attributes = baseQuery(udid)
+        attributes[kSecValueData as String] = Data(code.utf8)
+        attributes[kSecAttrLabel as String] = "fingertip: passcode of iPhone \(udid)"
+        let added = SecItemAdd(attributes as CFDictionary, nil)
+        guard added == errSecSuccess else {
+            throw DeviceError.keychain("the Keychain refused the passcode (\(added)); none is saved now")
+        }
     }
 
     /// `fingertip-mcp passcode set <UDID>` (the code on stdin) and `fingertip-mcp passcode
