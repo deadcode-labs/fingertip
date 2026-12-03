@@ -240,7 +240,7 @@ private struct StepDots: View {
     }
 }
 
-private struct CheckRow<Action: View>: View {
+struct CheckRow<Action: View>: View {
     let title: LocalizedStringKey
     let check: SetupService.Check?
     let running: Bool

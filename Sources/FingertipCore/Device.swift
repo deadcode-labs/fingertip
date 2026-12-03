@@ -158,6 +158,111 @@ nonisolated struct SigningTeam: Hashable, Sendable {
     }
 }
 
+// MARK: - Passcode
+
+/// A phone's passcode, saved only by the person (Fingertip → Settings → iPhones) and only for
+/// fingertip to unlock that phone. The Keychain item is written by the MCP binary itself
+/// (`fingertip-mcp passcode`), so it is the binary the item trusts and reads it without a
+/// prompt; no tool takes it or returns it.
+public nonisolated enum DevicePasscode {
+    private static let service = "com.maxward.fingertip.device-passcode"
+
+    /// 4 or 6 digits, the passcodes iOS submits as soon as the last digit is in.
+    public static func isValid(_ code: String) -> Bool {
+        (code.count == 4 || code.count == 6) && code.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// The saved passcode, or nil when there is none. A `fingertip-mcp` other than the one that
+    /// saved it gets a Keychain prompt here; denied, it fails instead of acting as if none was saved.
+    static func load(udid: String, name: String) throws -> String? {
+        var query = baseQuery(udid)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw DeviceError.passcodeUnreadable(name, status)
+        }
+        // Something else wrote it: unusable, which is not the same as none.
+        guard let code = String(data: data, encoding: .utf8), isValid(code) else {
+            throw DeviceError.passcodeUnreadable(name, errSecDecode)
+        }
+        return code
+    }
+
+    /// Whether one is saved, without reading it: asking for attributes only prompts no one.
+    /// A Keychain that can't be asked (locked, no UI) counts as none, and says so on stderr.
+    public static func isSaved(udid: String) -> Bool {
+        var query = baseQuery(udid)
+        query[kSecReturnAttributes as String] = true
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        if status != errSecSuccess, status != errSecItemNotFound {
+            FileHandle.standardError.write(Data("passcode: the Keychain didn't say whether one is saved (\(status))\n".utf8))
+        }
+        return status == errSecSuccess
+    }
+
+    /// Saves `code`, or removes the saved one when it is nil. Either way the phone gets a new
+    /// attempt: saving again is how the person says the code is right now.
+    static func save(_ code: String?, udid: String) throws {
+        // Deleted and added again, not updated: the item trusts the binary that created it, and
+        // that has to be the one saving now. If the add fails the old code is gone too.
+        let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
+        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+            throw DeviceError.keychain("the Keychain didn't let the saved passcode be replaced (\(deleted))")
+        }
+        try? FileManager.default.removeItem(at: WDARunner.unlockAttemptFile(udid))
+        guard let code else { return }
+        var attributes = baseQuery(udid)
+        attributes[kSecValueData as String] = Data(code.utf8)
+        attributes[kSecAttrLabel as String] = "fingertip: passcode of iPhone \(udid)"
+        let added = SecItemAdd(attributes as CFDictionary, nil)
+        guard added == errSecSuccess else {
+            throw DeviceError.keychain("the Keychain refused the passcode (\(added)); none is saved now")
+        }
+    }
+
+    /// `fingertip-mcp passcode set <UDID>` (the code on stdin) and `fingertip-mcp passcode
+    /// remove <UDID>`, which the app runs. Returns the exit status, or nil for other arguments.
+    public static func runCommand(_ arguments: [String]) -> Int32? {
+        guard arguments.first == "passcode" else { return nil }
+        guard arguments.count == 3, PhysicalDevice.isDeviceUDID(arguments[2]) else {
+            FileHandle.standardError.write(Data("usage: fingertip-mcp passcode set|remove <UDID> (the code on stdin for set)\n".utf8))
+            return 64
+        }
+        let udid = arguments[2]
+        do {
+            switch arguments[1] {
+            case "set":
+                let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                let code = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard isValid(code) else {
+                    FileHandle.standardError.write(Data("the passcode must be 4 or 6 digits\n".utf8))
+                    return 65
+                }
+                try save(code, udid: udid)
+            case "remove":
+                try save(nil, udid: udid)
+            default:
+                return 64
+            }
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+            return 1
+        }
+    }
+
+    private static func baseQuery(_ udid: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: udid,
+        ]
+    }
+}
+
 // MARK: - Errors
 
 nonisolated enum DeviceError: FingertipError {
@@ -166,6 +271,16 @@ nonisolated enum DeviceError: FingertipError {
     case notPaired(String)
     case developerModeOff(String)
     case locked(String)
+    /// Locked before WDA started: XCTest can't start there, passcode or not.
+    case lockedBeforeStart(String)
+    /// Locked, a passcode saved, and the keypad didn't come up. Nothing was typed.
+    case keypadNotShown(String)
+    /// Another fingertip process is unlocking the phone now.
+    case unlocking(String)
+    /// The saved passcode was typed and the phone stayed locked: it isn't typed again.
+    case passcodeRejected(String)
+    /// The Keychain refused the passcode to this binary (a prompt denied, or no way to show one).
+    case passcodeUnreadable(String, OSStatus)
     case devicectlFailed(String)
     case noSigningTeam
     case severalSigningTeams([SigningTeam])
@@ -180,6 +295,7 @@ nonisolated enum DeviceError: FingertipError {
     /// WDA stopped answering (cable, reboot, the runner died).
     case disconnected(String)
     case wda(String)
+    case keychain(String)
     case unsupported(String)
 
     var code: String {
@@ -188,7 +304,10 @@ nonisolated enum DeviceError: FingertipError {
         case .notConnected: "device_not_connected"
         case .notPaired: "device_not_paired"
         case .developerModeOff: "developer_mode_off"
-        case .locked: "device_locked"
+        case .locked, .lockedBeforeStart, .keypadNotShown: "device_locked"
+        case .unlocking: "device_unlocking"
+        case .passcodeRejected: "passcode_rejected"
+        case .passcodeUnreadable: "passcode_unreadable"
         case .devicectlFailed: "devicectl_failed"
         case .noSigningTeam: "no_signing_team"
         case .severalSigningTeams: "several_signing_teams"
@@ -201,6 +320,7 @@ nonisolated enum DeviceError: FingertipError {
         case .uiAutomationDisabled: "ui_automation_disabled"
         case .disconnected: "device_disconnected"
         case .wda: "wda_error"
+        case .keychain: "keychain_error"
         case .unsupported: "unsupported"
         }
     }
@@ -223,7 +343,28 @@ nonisolated enum DeviceError: FingertipError {
         case .developerModeOff(let name):
             "Developer Mode is off on \(name): turn it on in Settings → Privacy & Security → Developer Mode (the phone restarts), then connect again."
         case .locked(let name):
-            "\(name) is locked. The person has to unlock it; fingertip never types a passcode."
+            "\(name) is locked. The person unlocks it, or saves its passcode in Fingertip → Settings → iPhones so fingertip unlocks it while WebDriverAgent runs."
+        case .lockedBeforeStart(let name):
+            """
+            \(name) is locked, and WebDriverAgent can't start on a locked phone. The person unlocks it once; while \
+            WebDriverAgent runs, fingertip unlocks it with the passcode saved in Fingertip → Settings → iPhones.
+            """
+        case .keypadNotShown(let name):
+            "\(name) is locked and fingertip couldn't bring up its keypad; nothing was typed. Try again, or the person unlocks it."
+        case .unlocking(let name):
+            "Another fingertip session is unlocking \(name) right now. Try again in a few seconds."
+        case .passcodeRejected(let name):
+            """
+            The passcode saved for \(name) didn't unlock it (or the attempt was cut short), so fingertip won't type it \
+            again: too many wrong codes disable or erase the phone. The person unlocks it and saves the passcode again \
+            in Fingertip → Settings → iPhones.
+            """
+        case .passcodeUnreadable(let name, let status):
+            """
+            fingertip couldn't read the passcode saved for \(name) from the Keychain (\(status)). A fingertip-mcp other \
+            than the app's asks for it with a dialog: the person allows it, or registers the app's server \
+            (Settings → General → Install / Update).
+            """
         case .devicectlFailed(let detail):
             "`xcrun devicectl` failed: \(detail)"
         case .noSigningTeam:
@@ -251,6 +392,8 @@ nonisolated enum DeviceError: FingertipError {
             "WebDriverAgent stopped answering (\(detail)). Check the cable and that the phone is unlocked, then `connect` again."
         case .wda(let message):
             "WebDriverAgent: \(message)"
+        case .keychain(let message):
+            "Keychain: \(message)"
         case .unsupported(let action):
             "«\(action)» isn't available on a physical iPhone."
         }

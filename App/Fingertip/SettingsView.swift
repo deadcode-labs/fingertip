@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general, security, captures, jev
+        case general, security, captures, iphones, jev
 
         var id: Self { self }
 
@@ -21,6 +21,7 @@ struct SettingsView: View {
             case .general: String(localized: "General")
             case .security: String(localized: "Security")
             case .captures: String(localized: "Captures")
+            case .iphones: "iPhones"
             case .jev: "Jev"
             }
         }
@@ -30,6 +31,7 @@ struct SettingsView: View {
             case .general: "gearshape"
             case .security: "lock.shield"
             case .captures: "camera.viewfinder"
+            case .iphones: "iphone"
             case .jev: "sparkles"
             }
         }
@@ -54,6 +56,7 @@ struct SettingsView: View {
                 case .general: GeneralPane(settings: $settings, apiKey: apiKey, saveError: saveError)
                 case .security: SecurityPane(settings: $settings, apiKey: apiKey, saveError: saveError)
                 case .captures: CapturesPane(settings: $settings, saveError: saveError)
+                case .iphones: IPhonesPane()
                 case .jev: JevPane(apiKey: $apiKey)
                 }
             }
@@ -493,6 +496,146 @@ private struct FolderRow: View {
     private func reveal() {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}
+
+// MARK: - iPhones
+
+/// What a physical iPhone needs, the phones this Mac knows and whether WebDriverAgent runs on
+/// them. Checked when the pane opens and with "Check Again", never on a timer: `devicectl`
+/// takes a second or two and the phone's state rarely changes while the pane is open.
+private struct IPhonesPane: View {
+    @State private var iproxy: SetupService.Check?
+    @State private var team: SetupService.Check?
+    @State private var phones: [PhysicalDevice]?
+    @State private var listError: String?
+    @State private var running: [WDAServer.Running] = []
+    @State private var checking = false
+
+    var body: some View {
+        Form {
+            Section {
+                CheckRow(title: "iproxy", check: iproxy, running: iproxy == nil)
+                CheckRow(title: "Signing team", check: team, running: team == nil)
+            } header: {
+                HStack {
+                    Text("Requirements")
+                    Spacer()
+                    Button("Check Again") { Task { await check() } }
+                        .disabled(checking)
+                }
+            } footer: {
+                Text("fingertip builds WebDriverAgent with your team and starts it on the phone at the first `connect`. The phone has to be paired with this Mac, with Developer Mode and Settings → Developer → Enable UI Automation on.")
+            }
+
+            if let listError {
+                Label(listError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            } else if let phones, phones.isEmpty {
+                Section { Text("No iPhone is paired with this Mac. Plug one in and tap Trust on it.").foregroundStyle(.secondary) }
+            }
+            ForEach(phones ?? [], id: \.udid) { phone in
+                PhoneSection(
+                    phone: phone,
+                    server: running.first { $0.udid == phone.udid },
+                    stop: {
+                        WDAServer.stop(udid: phone.udid)
+                        running = WDAServer.running()
+                    }
+                )
+            }
+        }
+        .task { await check() }
+    }
+
+    private func check() async {
+        checking = true
+        running = WDAServer.running()
+        async let checkedIproxy = Task.detached { SetupService.iproxy() }.value
+        async let checkedTeam = Task.detached { SetupService.signingTeam() }.value
+        do {
+            phones = try await PhysicalDevice.all()
+            listError = nil
+        } catch {
+            phones = nil
+            listError = error.localizedDescription
+        }
+        (iproxy, team) = await (checkedIproxy, checkedTeam)
+        checking = false
+    }
+}
+
+private struct PhoneSection: View {
+    let phone: PhysicalDevice
+    let server: WDAServer.Running?
+    let stop: () -> Void
+
+    @State private var passcodeSaved = false
+    @State private var passcode = ""
+    @State private var passcodeResult: SetupService.Check?
+
+    private var readiness: SetupService.Check {
+        var missing: [String] = []
+        if !phone.isPaired { missing.append(String(localized: "not paired: plug it in and tap Trust")) }
+        if !phone.isDeveloperModeOn { missing.append(String(localized: "Developer Mode is off")) }
+        if !phone.isConnected { missing.append(String(localized: "not connected")) }
+        return missing.isEmpty
+            ? SetupService.Check(passed: true, detail: String(localized: "Paired, Developer Mode on, connected."))
+            : SetupService.Check(passed: false, detail: missing.joined(separator: " · "))
+    }
+
+    var body: some View {
+        Section {
+            CheckRow(title: "Ready", check: readiness, running: false)
+            if let server {
+                CheckRow(
+                    title: "WebDriverAgent",
+                    check: SetupService.Check(passed: true, detail: String(localized: "Running on local port \(server.port).")),
+                    running: false
+                ) {
+                    Button("Stop") { stop() }
+                }
+            } else {
+                LabeledContent("WebDriverAgent") {
+                    Text("Not running. It starts on the next `connect`.").foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent("Passcode") {
+                HStack {
+                    if passcodeSaved {
+                        Text("Saved").foregroundStyle(.secondary)
+                        Button("Remove", role: .destructive) { save(nil) }
+                    } else {
+                        SecureField("Passcode", text: $passcode, prompt: Text("4 or 6 digits"))
+                            .labelsHidden()
+                            .frame(width: 120)
+                            .onSubmit { if DevicePasscode.isValid(passcode) { save(passcode) } }
+                        Button("Save") { save(passcode) }
+                            .disabled(!DevicePasscode.isValid(passcode))
+                    }
+                }
+            }
+            if let passcodeResult, !passcodeResult.passed {
+                Label(passcodeResult.detail, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.callout)
+            }
+        } header: {
+            Text("\(phone.name) — \(phone.model), iOS \(phone.osVersion)")
+        } footer: {
+            Text("With a passcode saved, fingertip unlocks this phone when it finds it locked while WebDriverAgent runs. It stays in the Keychain, where this app’s `fingertip-mcp` reads it without asking and any other program has to ask you first, and it never reaches Claude. Whoever can drive fingertip can then open everything on the phone. If the code doesn’t unlock it, fingertip doesn’t type it again until you save it again.")
+        }
+        .task { passcodeSaved = DevicePasscode.isSaved(udid: phone.udid) }
+    }
+
+    private func save(_ code: String?) {
+        let udid = phone.udid
+        Task {
+            let result = await Task.detached { SetupService.savePasscode(code, udid: udid) }.value
+            passcodeResult = result
+            // Kept after a failure, to retry without typing it again.
+            if result.passed { passcode = "" }
+            passcodeSaved = DevicePasscode.isSaved(udid: udid)
+        }
     }
 }
 

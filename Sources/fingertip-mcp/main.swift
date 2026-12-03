@@ -24,6 +24,12 @@ if let status = await WindowCapture.runChild(Array(CommandLine.arguments.dropFir
     exit(status)
 }
 
+// `fingertip-mcp passcode set|remove <UDID>`: the app saves a phone's passcode through this
+// binary, so the Keychain item trusts the binary that reads it (see `DevicePasscode`).
+if let status = DevicePasscode.runCommand(Array(CommandLine.arguments.dropFirst())) {
+    exit(status)
+}
+
 // ScreenCaptureKit no longer runs here (see `WindowCapture`); the MCP still sets
 // up AppKit, which `MacDriver` reaches through `NSWorkspace` and `NSRunningApplication`.
 _ = NSApplication.shared

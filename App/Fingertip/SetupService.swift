@@ -2,8 +2,9 @@
 //  SetupService.swift
 //  Fingertip
 //
-//  The checks behind the first-launch onboarding: Xcode's simulator runtimes,
-//  sim-use, and fingertip's registration in Claude Code. Every call blocks on
+//  The checks behind the first-launch onboarding and Settings → iPhones: Xcode's
+//  simulator runtimes, sim-use, iproxy and the signing team for a physical iPhone,
+//  and fingertip's registration in Claude Code. Every call blocks on
 //  a subprocess, so callers run it off the main actor.
 //
 
@@ -73,6 +74,56 @@ nonisolated enum SetupService {
             }
         }
         return simUse()
+    }
+
+    // MARK: - Physical iPhone
+
+    static func iproxy() -> Check {
+        guard let path = WDAServer.iproxy() else {
+            return Check(passed: false, detail: String(localized: "Not installed. Install it with `brew install libimobiledevice`."))
+        }
+        return Check(passed: true, detail: (path.path as NSString).abbreviatingWithTildeInPath)
+    }
+
+    static func signingTeam() -> Check {
+        do {
+            return Check(passed: true, detail: try WDAServer.signingTeam())
+        } catch {
+            return Check(passed: false, detail: error.localizedDescription)
+        }
+    }
+
+    /// Saves (or removes, with nil) a phone's passcode through this app's `fingertip-mcp`, so
+    /// the Keychain item trusts the binary that reads it. The code goes on stdin, not in argv.
+    static func savePasscode(_ code: String?, udid: String) -> Check {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: bundledMCPPath)
+        process.arguments = ["passcode", code == nil ? "remove" : "set", udid]
+        // Written before the child starts, while this process still holds the pipe's read end:
+        // a child that exits without reading can't make the write raise SIGPIPE here.
+        let input = Pipe()
+        let errors = Pipe()
+        do {
+            try input.fileHandleForWriting.write(contentsOf: Data((code ?? "").utf8))
+            try input.fileHandleForWriting.close()
+        } catch {
+            return Check(passed: false, detail: error.localizedDescription)
+        }
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        do {
+            try process.run()
+        } catch {
+            return Check(passed: false, detail: error.localizedDescription)
+        }
+        process.waitUntilExit()
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else {
+            return Check(passed: false, detail: message.isEmpty ? "exit \(process.terminationStatus)" : message)
+        }
+        return Check(passed: true, detail: code == nil ? String(localized: "Removed.") : String(localized: "Saved."))
     }
 
     // MARK: - Claude Code

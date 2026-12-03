@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A locked iPhone is unlocked by fingertip if the person saved its passcode (4 or 6 digits) in Settings → iPhones: before reading, before opening an app and at `connect`, while WebDriverAgent runs. The passcode stays in the Keychain, where the app's `fingertip-mcp` reads it without a prompt and any other program has to ask, and no tool takes or returns it. A code that didn't unlock the phone is not typed again (`passcode_rejected`) until it is saved again, since wrong codes disable or erase the phone, and two sessions can't both type it (`device_unlocking`). A phone the agent locked with `press_button lock` stays locked for readings. See `docs/device.md`.
+- Settings → iPhones: whether iproxy and a signing team are there, each paired phone with its state, whether WebDriverAgent runs on it, and Stop. The menu bar menu says which phones WebDriverAgent runs on, with Stop. Both are read when opened, never on a timer.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added
