@@ -608,7 +608,7 @@ private struct PhoneSection: View {
                         SecureField("Passcode", text: $passcode, prompt: Text("4 or 6 digits"))
                             .labelsHidden()
                             .frame(width: 120)
-                            .onSubmit { save(passcode) }
+                            .onSubmit { if DevicePasscode.isValid(passcode) { save(passcode) } }
                         Button("Save") { save(passcode) }
                             .disabled(!DevicePasscode.isValid(passcode))
                     }
@@ -622,7 +622,7 @@ private struct PhoneSection: View {
         } header: {
             Text("\(phone.name) — \(phone.model), iOS \(phone.osVersion)")
         } footer: {
-            Text("With a passcode saved, fingertip unlocks this phone when it finds it locked while WebDriverAgent runs. It stays in the Keychain, readable only by this app’s `fingertip-mcp`, and never reaches Claude. Whoever can drive fingertip can then open everything on the phone. If the code doesn’t unlock it, fingertip doesn’t type it again until you save it again.")
+            Text("With a passcode saved, fingertip unlocks this phone when it finds it locked while WebDriverAgent runs. It stays in the Keychain, where this app’s `fingertip-mcp` reads it without asking and any other program has to ask you first, and it never reaches Claude. Whoever can drive fingertip can then open everything on the phone. If the code doesn’t unlock it, fingertip doesn’t type it again until you save it again.")
         }
         .task { passcodeSaved = DevicePasscode.isSaved(udid: phone.udid) }
     }

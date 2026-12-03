@@ -43,8 +43,10 @@ actor WDARunner {
     private var forward: Process?
     /// The last app launched through the driver: whether it still runs is `vanishedApps`.
     private(set) var lastLaunched: String?
-    /// The agent locked the phone (`press_button lock`): readings leave it locked.
-    private(set) var lockedByAgent = false
+    /// Why readings leave the locked phone locked, until it is seen unlocked: the agent locked
+    /// it (`press_button lock`), or unlocking just failed. `connect` and launching an app try anyway.
+    enum LeftLocked { case byAgent, unlockFailed }
+    private(set) var leftLocked: LeftLocked?
 
     private init(udid: String) {
         self.udid = udid
@@ -53,7 +55,7 @@ actor WDARunner {
 
     func setName(_ name: String) { self.name = name }
     func setLastLaunched(_ bundleID: String?) { lastLaunched = bundleID }
-    func setLockedByAgent(_ locked: Bool) { lockedByAgent = locked }
+    func setLeftLocked(_ reason: LeftLocked?) { leftLocked = reason }
 
     // MARK: - Paths
 
@@ -271,7 +273,7 @@ actor WDARunner {
     /// What `xcodebuild` prints for the cases the person fixes on the phone.
     private func knownFailure(in log: String) -> DeviceError? {
         if log.contains("because the device is locked") || log.contains("to Continue\"") && log.contains("Unlock") {
-            return .locked(name)
+            return .lockedBeforeStart(name)
         }
         if log.contains("profile has not been explicitly trusted") || log.contains("Untrusted Developer") || log.contains("is not trusted") {
             return .untrustedDeveloper(name)

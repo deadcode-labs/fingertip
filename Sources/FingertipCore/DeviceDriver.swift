@@ -49,6 +49,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         do {
             try await unlockIfLocked(force: false)
         } catch let error as DeviceError where error.isUnlockRefusal {
+            await runner().setLeftLocked(.unlockFailed)
             FileHandle.standardError.write(Data("wda: reading the lock screen: \(error.errorDescription ?? "")\n".utf8))
         }
         let tree = try await call("GET", "/source?format=json&excluded_attributes=\(Self.excluded)", retries: true)
@@ -159,9 +160,11 @@ public nonisolated struct DeviceDriver: ScreenDriver {
             // `/wda/pressButton` with `home` answers ok and does nothing (iPhone XR, iOS 18.7).
             case "home": _ = try await call("POST", "/wda/homescreen")
             case "lock":
+                // Set before the call: `/wda/lock` can time out and the screen lock anyway, and the
+                // re-read after this action must not unlock it. A phone that didn't lock is seen
+                // unlocked on that re-read, which clears it.
+                await runner().setLeftLocked(.byAgent)
                 _ = try await call("POST", "/wda/lock")
-                // The re-read after this action must not unlock it again.
-                await runner().setLockedByAgent(true)
             default: throw DeviceError.unsupported("press_button \(button)")
             }
         case .setValue, .toggle, .select:
@@ -216,20 +219,35 @@ public nonisolated struct DeviceDriver: ScreenDriver {
     private func unlockIfLocked(force: Bool) async throws {
         let runner = await runner()
         guard try await isLocked() else {
-            await runner.setLockedByAgent(false)
+            await runner.setLeftLocked(nil)
             return
         }
-        if !force, await runner.lockedByAgent { return }
+        // Readings leave alone a phone the agent locked, and one where unlocking just failed
+        // (no keypad, Keychain refused): repeating it on every `wait_for` poll would swipe the
+        // lock screen every few seconds or show a Keychain dialog each time.
+        if !force, await runner.leftLocked != nil { return }
         let name = await runner.name
         let marker = WDARunner.unlockAttemptFile(udid)
         // The marker first: a blocked attempt mustn't read the Keychain (another binary gets a prompt).
         if let blocked = UnlockMarker.blocked(marker) { throw blocked == .inProgress ? DeviceError.unlocking(name) : DeviceError.passcodeRejected(name) }
-        guard let code = try DevicePasscode.load(udid: udid, name: name) else { return }
+        // Claimed before the code is read: a passcode saved after this point deletes the marker,
+        // and this attempt, holding a token that no longer matches, can't mark it rejected.
         let token: String
         switch UnlockMarker.claim(marker) {
         case .claimed(let claimed): token = claimed
         case .inProgress: throw DeviceError.unlocking(name)
         case .rejected: throw DeviceError.passcodeRejected(name)
+        }
+        let code: String
+        do {
+            guard let saved = try DevicePasscode.load(udid: udid, name: name) else {
+                UnlockMarker.release(marker, token: token)
+                return
+            }
+            code = saved
+        } catch {
+            UnlockMarker.release(marker, token: token)
+            throw error
         }
 
         // Until the first digit goes in, a failure leaves nothing typed: the marker goes too.
@@ -247,7 +265,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
                 for _ in 1...10 {
                     if !(try await isLocked()) {
                         UnlockMarker.release(marker, token: token)
-                        await runner.setLockedByAgent(false)
+                        await runner.setLeftLocked(nil)
                         return
                     }
                     if let first = code.first, let id = try await keyElement(first) {
@@ -279,7 +297,7 @@ public nonisolated struct DeviceDriver: ScreenDriver {
                 try await Task.sleep(for: .milliseconds(500))
                 if let locked = try? await isLocked(), !locked {
                     UnlockMarker.release(marker, token: token)
-                    await runner.setLockedByAgent(false)
+                    await runner.setLeftLocked(nil)
                     FileHandle.standardError.write(Data("wda: unlocked \(name) with the saved passcode\n".utf8))
                     return
                 }
@@ -370,6 +388,11 @@ private nonisolated enum UnlockMarker {
     /// Why an attempt can't start now, or nil when it can.
     static func blocked(_ url: URL) -> Blocked? {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        // Empty for the instant between another process's `open` and its `write`.
+        if content.isEmpty {
+            let created = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+            return (created.map { -$0.timeIntervalSinceNow < 10 } ?? false) ? .inProgress : .rejected
+        }
         let pid = content.split(separator: " ").first.flatMap { Int32($0) }
         if let pid, pid != getpid(), WDARunner.isRunning(pid, named: "fingertip-mcp") { return .inProgress }
         return .rejected

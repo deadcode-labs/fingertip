@@ -197,19 +197,27 @@ public nonisolated enum DevicePasscode {
     /// Saves `code`, or removes the saved one when it is nil. Either way the phone gets a new
     /// attempt: saving again is how the person says the code is right now.
     static func save(_ code: String?, udid: String) throws {
-        let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
-        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
-            throw DeviceError.wda("the Keychain didn't let the old passcode be removed (\(deleted))")
+        let status: OSStatus
+        if let code {
+            // Updated in place: a failed write keeps the code that was there.
+            let data = Data(code.utf8)
+            let updated = SecItemUpdate(baseQuery(udid) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if updated == errSecItemNotFound {
+                var attributes = baseQuery(udid)
+                attributes[kSecValueData as String] = data
+                attributes[kSecAttrLabel as String] = "fingertip: passcode of iPhone \(udid)"
+                status = SecItemAdd(attributes as CFDictionary, nil)
+            } else {
+                status = updated
+            }
+        } else {
+            let deleted = SecItemDelete(baseQuery(udid) as CFDictionary)
+            status = deleted == errSecItemNotFound ? errSecSuccess : deleted
+        }
+        guard status == errSecSuccess else {
+            throw DeviceError.wda("the Keychain refused the change (\(status))")
         }
         try? FileManager.default.removeItem(at: WDARunner.unlockAttemptFile(udid))
-        guard let code else { return }
-        var attributes = baseQuery(udid)
-        attributes[kSecValueData as String] = Data(code.utf8)
-        attributes[kSecAttrLabel as String] = "fingertip: passcode of iPhone \(udid)"
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw DeviceError.wda("the Keychain refused the passcode (\(status))")
-        }
     }
 
     /// `fingertip-mcp passcode set <UDID>` (the code on stdin) and `fingertip-mcp passcode
