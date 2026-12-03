@@ -219,9 +219,8 @@ public nonisolated struct DeviceDriver: ScreenDriver {
         // (no keypad, Keychain refused): repeating it on every `wait_for` poll would swipe the
         // lock screen every few seconds or show a Keychain dialog each time.
         if !force, await runner.leftLocked != nil { return }
-        // Without a passcode there is nothing to attempt, and no marker to leave behind. A
-        // Keychain that can't be asked counts as one: `load` then says why.
-        guard DevicePasscode.mayBeSaved(udid: udid) else { return }
+        // Without a passcode there is nothing to attempt, and no marker to leave behind.
+        guard DevicePasscode.isSaved(udid: udid) else { return }
         let name = await runner.name
         // One attempt at a time in this process too: the marker only tells processes apart.
         guard await runner.beginUnlock() else {
@@ -408,12 +407,12 @@ private nonisolated enum UnlockMarker {
     static func blocked(_ url: URL) -> Blocked? {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         // Empty for the instant between another process's `open` and its `write`.
-        // Older than that, its process died before writing: nothing was typed, so it goes.
+        // Older than that, its process died before writing. Nothing was typed, but deleting it by
+        // path could delete a marker another process just made: it stays, read as rejected,
+        // until the person saves the passcode again.
         if content.isEmpty {
             let created = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
-            if created.map({ -$0.timeIntervalSinceNow < 10 }) ?? false { return .inProgress }
-            try? FileManager.default.removeItem(at: url)
-            return nil
+            return (created.map { -$0.timeIntervalSinceNow < 10 } ?? false) ? .inProgress : .rejected
         }
         let pid = content.split(separator: " ").first.flatMap { Int32($0) }
         if let pid, pid != getpid(), WDARunner.isRunning(pid, named: "fingertip-mcp") { return .inProgress }
@@ -438,10 +437,11 @@ private nonisolated enum UnlockMarker {
         let token = "\(getpid()) \(UUID().uuidString)"
         let bytes = Array(token.utf8)
         let written = write(descriptor, bytes, bytes.count)
+        let reason = written < 0 ? String(cString: strerror(errno)) : "wrote \(written) of \(bytes.count) bytes"
         close(descriptor)
         guard written == bytes.count else {
             try? FileManager.default.removeItem(at: url)
-            return .unavailable(String(cString: strerror(errno)))
+            return .unavailable(reason)
         }
         return .claimed(token)
     }

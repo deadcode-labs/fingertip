@@ -192,19 +192,15 @@ public nonisolated enum DevicePasscode {
     }
 
     /// Whether one is saved, without reading it: asking for attributes only prompts no one.
+    /// A Keychain that can't be asked (locked, no UI) counts as none, and says so on stderr.
     public static func isSaved(udid: String) -> Bool {
-        attributesStatus(udid) == errSecSuccess
-    }
-
-    /// False only when the Keychain says there is none; any other answer leaves it to `load`.
-    static func mayBeSaved(udid: String) -> Bool {
-        attributesStatus(udid) != errSecItemNotFound
-    }
-
-    private static func attributesStatus(_ udid: String) -> OSStatus {
         var query = baseQuery(udid)
         query[kSecReturnAttributes as String] = true
-        return SecItemCopyMatching(query as CFDictionary, nil)
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        if status != errSecSuccess, status != errSecItemNotFound {
+            FileHandle.standardError.write(Data("passcode: the Keychain didn't say whether one is saved (\(status))\n".utf8))
+        }
+        return status == errSecSuccess
     }
 
     /// Saves `code`, or removes the saved one when it is nil. Either way the phone gets a new
