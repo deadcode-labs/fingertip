@@ -1,0 +1,23 @@
+{
+  "about": "Fingertip, a macOS menu bar app and an MCP server in Swift, with which agents see and drive macOS apps, iOS simulators and iPhones. The Swift package at the root has the logic and the server; App/ has the app.",
+  "read": ["CLAUDE.md"],
+  "flows": {
+    "bug": ["tests", "review", "qa", "approval"],
+    "feature": ["tests", "review", "qa", "approval"],
+    "task": ["tests", "review", "approval"]
+  },
+  "network": true,
+  "tests": { "kind": "script", "run": ".deadflow/check" },
+  "qa": {
+    "kind": "mac-app",
+    "guide": "qa.md",
+    "package": ".deadflow/package",
+    "tool": ["fingertip", {
+      "name": "version",
+      "command": "/usr/bin/env",
+      "args": ["HOME={home}", "CFFIXED_USER_HOME={home}", "{app}/Contents/Resources/fingertip-mcp"],
+      "instructions": "tool.md"
+    }]
+  },
+  "delivery": { "kind": "pull-request", "repository": "deadcode-labs/fingertip" }
+}

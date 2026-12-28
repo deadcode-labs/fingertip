@@ -1,0 +1,13 @@
+#!/bin/sh
+# Called by DeadFlow as `package empaquetar FOLDER`, in its sandbox: leaves a debug build of the app,
+# with the MCP server of the same version inside, in FOLDER.
+set -eu
+[ "$1" = empaquetar ]
+cd "$(dirname "$0")/.."
+# Everything stays in .build, which DeadFlow keeps between versions. It is already in a sandbox, and macOS does
+# not allow the ones Xcode gives to package manifests and plugins inside another.
+xcodebuild -quiet -IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES \
+    -project App/Fingertip.xcodeproj -scheme Fingertip -configuration Debug -destination 'platform=macOS' \
+    -derivedDataPath .build/deadflow -clonedSourcePackagesDirPath .build/packages \
+    CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= SWIFT_BUILD_FLAGS="--disable-sandbox -debug-info-format none" build
+cp -R .build/deadflow/Build/Products/Debug/Fingertip.app "$2/"
