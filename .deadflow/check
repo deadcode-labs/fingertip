@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run by DeadFlow in its sandbox. There are no tests, by decision (CLAUDE.md): building is the whole automated check.
+set -eu
+cd "$(dirname "$0")/.."
+swift build --quiet --disable-sandbox

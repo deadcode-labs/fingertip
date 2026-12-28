@@ -1,0 +1,1 @@
+The `version` tools are the MCP server of the version under test, with the same names as those of `fingertip`. Connect them only to the app under test, by the same bundle id: never to another app, a simulator or an iPhone, which belong to the person. Do not use `run_instruction`. An error a tool returns may be the bug you are looking for: quote it as it is.
